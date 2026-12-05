@@ -1,0 +1,16 @@
+{
+  "name": "daad-master-emulator-check",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Optional jsbeeb loader verification dependency",
+  "scripts": {
+    "test:master-load": "node tools/check_master128_raster_load.mjs",
+    "test:master-xmes": "node tools/check_master128_xmes.mjs"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "dependencies": {
+    "pako": "^3.0.3"
+  }
+}

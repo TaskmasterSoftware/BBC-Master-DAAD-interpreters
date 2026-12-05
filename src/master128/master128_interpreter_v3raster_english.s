@@ -1,0 +1,5 @@
+.setcpu "6502"
+DAAD_LANGUAGE_PROFILE = DAAD_LANGUAGE_ENGLISH
+DAAD_V3_TEXT_ONLY = 1
+DAAD_V3_RASTER = 1
+.include "master128_interpreter.s"

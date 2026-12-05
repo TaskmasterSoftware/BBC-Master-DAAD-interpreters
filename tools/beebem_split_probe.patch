@@ -1,0 +1,207 @@
+diff --git a/src/6502core.cpp b/src/6502core.cpp
+--- a/src/6502core.cpp
++++ b/src/6502core.cpp
+@@ -1164,6 +1164,18 @@ void Exec6502Instruction(void) {
+-
++
+-	loopc=(DebugEnabled ? 1 : 1024); // Makes debug window more responsive
+-	for(loop=0;loop<loopc;loop++) {
++	loopc=(DebugEnabled ? 1 : 1024); // Makes debug window more responsive
++	for(loop=0;loop<loopc;loop++) {
++		static const char *names[] = {"SCROLL", "IDLE", "CLEANUP"};
++		static const char *vars[] = {"SPLIT_SCROLL", "SPLIT_IDLE", "SPLIT_CLEANUP"};
++		static int targets[3] = {
++			getenv(vars[0]) ? (int)strtol(getenv(vars[0]), NULL, 16) : -1,
++			getenv(vars[1]) ? (int)strtol(getenv(vars[1]), NULL, 16) : -1,
++			getenv(vars[2]) ? (int)strtol(getenv(vars[2]), NULL, 16) : -1};
++		static bool seen[3] = {false, false, false};
++		for (int p=0; p<3; ++p)
++			if (!seen[p] && ProgramCounter == targets[p]) {
++				fprintf(stderr, "PHASE %s %d\n", names[p], (int)TotalCycles);
++				seen[p] = true;
++			}
+-		/* Output debug info */
++		/* Output debug info */
+ //->		if (DebugEnabled && !DebugDisassembler(ProgramCounter,Accumulator,XReg,YReg,PSR,StackReg,true))
+ //<-			continue;
+diff --git a/src/main.cpp b/src/main.cpp
+--- a/src/main.cpp
++++ b/src/main.cpp
+@@ -351,11 +351,92 @@ int main(int argc, char *argv[]){
+ 
+ 		/* Toggle processing of either events to the emulator core, or events to the menu.
+ 		 */
++		static bool probe_started = false;
++		static bool probe_captured = false;
++		if (!probe_started && TotalCycles > 4000000) {
++			const char *image_path = getenv("SPLIT_IMAGE");
++			if (image_path) {
++				FILE *f = fopen(image_path, "rb");
++				if (!f) { perror(image_path); exit(2); }
++				int load = getenv("SPLIT_LOAD") ? strtol(getenv("SPLIT_LOAD"), NULL, 16) : 0x0e00;
++				int value, address = load;
++				while ((value = fgetc(f)) != EOF) BeebWriteMem(address++, value);
++				fclose(f);
++				if (getenv("SPLIT_RUNTIME")) {
++					f = fopen(getenv("SPLIT_RUNTIME"), "rb");
++					if (!f) { perror("SPLIT_RUNTIME"); exit(2); }
++					address = 0x0e00;
++					while ((value = fgetc(f)) != EOF) BeebWriteMem(address++, value);
++					fclose(f);
++				}
++if (getenv("SPLIT_ASSETS")) {
++char filename[1024];
++BeebWriteMem(0xfe34, 0);
++const char *names[] = {"MAP.bin", "FONT"};
++const int addresses[] = {0x7300, 0x7800};
++const int sizes[] = {128, 2048};
++for (int n=0; n<2; ++n) {
++snprintf(filename, sizeof(filename), "%s/%s", getenv("SPLIT_ASSETS"), names[n]);
++f = fopen(filename, "rb");
++if (!f) { perror(filename); exit(2); }
++for (int p=0; p<sizes[n]; ++p) {
++value = fgetc(f);
++if (value == EOF) { fprintf(stderr, "short asset %s\n", filename); exit(2); }
++BeebWriteMem(addresses[n]+p, value);
++}
++fclose(f);
++}
++for (int bank=4; bank<=7; ++bank) {
++snprintf(filename, sizeof(filename), "%s/BANK%d.bin", getenv("SPLIT_ASSETS"), bank);
++f = fopen(filename, "rb");
++if (!f) { perror(filename); exit(2); }
++if (fread(Roms[bank], 1, 16384, f) != 16384) { fprintf(stderr, "short bank\n"); exit(2); }
++RomWritable[bank] = 1;
++fclose(f);
++}
++BeebWriteMem(0x0cfa, 0xa9); BeebWriteMem(0x0cfb, BeebReadMem(0x7342));
++BeebWriteMem(0x0cfc, 0xa2); BeebWriteMem(0x0cfd, 0);
++BeebWriteMem(0x0cfe, 0xa0); BeebWriteMem(0x0cff, 0x73);
++}
++				BeebWriteMem(0x0d00, 0x20);
++				BeebWriteMem(0x0d01, load & 255);
++				BeebWriteMem(0x0d02, load >> 8);
++				BeebWriteMem(0x0d03, 0x4c);
++				BeebWriteMem(0x0d04, 0x03);
++				BeebWriteMem(0x0d05, 0x0d);
++				ProgramCounter = getenv("SPLIT_ASSETS") ? 0x0cfa : 0x0d00;
++				fprintf(stderr, "PROBE START %d\n", (int)TotalCycles);
++			}
++			probe_started = true;
++		}
++		int snapshot = getenv("SPLIT_SNAPSHOT") ? atoi(getenv("SPLIT_SNAPSHOT")) : 10000000;
++		if (probe_started && !probe_captured && TotalCycles > snapshot) {
++			FILE *f = fopen(getenv("SPLIT_CAPTURE"), "wb");
++			fprintf(f, "P6\n800 512\n255\n");
++			for (int y=0; y<512; ++y) {
++				unsigned char *row = (unsigned char*) mainWin->GetLinePtr(y);
++				for (int x=0; x<800; ++x) {
++					int colour = 0;
++					for (int c=0; c<8; ++c) if (row[x] == mainWin->cols[c]) colour=c;
++					fputc((colour&1)?255:0, f);
++					fputc((colour&2)?255:0, f);
++					fputc((colour&4)?255:0, f);
++				}
++			}
++			fclose(f);
++			probe_captured = true;
++		}
++		if (probe_started && ProgramCounter == 0x0d03) {
++			fprintf(stderr, "PROBE RETURN %d\n", (int)TotalCycles);
++			fflush(NULL);
++			_exit(0); // Avoid SDL dummy driver's host-window shutdown loop.
++		}
++		if (TotalCycles > 40000000) { fflush(NULL); _exit(3); }
+ 		SDL_Event event;
+ 
+ 		if (showing_menu != 1){
+ 
+ 		/* Execute emulator:
+ 		 */
+-		if (!mainWin->IsFrozen())
++		if (!mainWin->IsFrozen() || getenv("SPLIT_IMAGE"))
+ 			Exec6502Instruction();
+diff --git a/src/video.cpp b/src/video.cpp
+--- a/src/video.cpp
++++ b/src/video.cpp
+@@ -172,6 +172,7 @@ static void LowLevelDoScanLineNarrow();
+ static void LowLevelDoScanLineWide();
+ static void LowLevelDoScanLineNarrowNot4Bytes();
+ static void LowLevelDoScanLineWideNot4Bytes();
++static unsigned char probe_cursor_mask[800*512];
+ static void VideoAddCursor(void);
+ void AdjustVideo();
+ void VideoAddLEDs(void);
+@@ -645,6 +646,38 @@ static void DoFastTable(void) {
+ #define BEEB_DOTIME_SAMPLESIZE 50
+ 
+ static void VideoStartOfFrame(void) {
++  if (getenv("SPLIT_IMAGE") &&
++      TotalCycles > (getenv("SPLIT_RUNTIME") ? 4000000 : 6000000) &&
++      TotalCycles < (getenv("SPLIT_RUNTIME") ? 40000000 : 14000000)) {
++    static unsigned char reference[160*96];
++    static bool reference_loaded=false;
++    if (getenv("SPLIT_REFERENCE") && !reference_loaded) {
++      FILE *f=fopen(getenv("SPLIT_REFERENCE"), "rb");
++      if (!f || fread(reference, 1, sizeof(reference), f)!=sizeof(reference)) {
++        fprintf(stderr, "invalid split reference\n"); exit(2);
++      }
++      fclose(f); reference_loaded=true;
++    }
++    int red=0, yellow=0, blue=0, upper_bad=0, lower_bad=0;
++    for (int y=32; y<288; ++y) {
++      unsigned char *row = (unsigned char*)mainWin->GetLinePtr(y);
++      for (int x=0; x<640; ++x) {
++        if (y>=(getenv("SPLIT_RUNTIME") ? 136 : 128)) {
++          if (probe_cursor_mask[y*800+x]) continue; // Legitimate hardware-cursor inversion.
++          if (row[x]==mainWin->cols[1]) ++red;
++          if (row[x]==mainWin->cols[3]) ++yellow;
++          if (row[x]==mainWin->cols[4]) ++blue;
++          if (row[x]!=mainWin->cols[0] && row[x]!=mainWin->cols[4]) ++lower_bad;
++        } else if (getenv("SPLIT_RUNTIME")) {
++          int expected=y<128 ? (reference_loaded ? reference[(y-32)*160+x/4] : 1) : 0;
++          if (row[x]!=mainWin->cols[expected]) ++upper_bad;
++        } else if (row[x]!=mainWin->cols[0] && row[x]!=mainWin->cols[1]) ++upper_bad;
++      }
++    }
++    fprintf(stderr, "PIXELS %d red=%d yellow=%d blue=%d upper_bad=%d lower_bad=%d\n",
++      (int)TotalCycles, red, yellow, blue, upper_bad, lower_bad);
++    memset(probe_cursor_mask, 0, sizeof(probe_cursor_mask));
++  }
+   static int InterlaceFrame=0;
+   int CurStart;
+   int IL_Multiplier;
+@@ -689,6 +722,7 @@ static void VideoStartOfFrame(void) {
+ //--#ifdef WIN32
+   /* FrameNum is determined by the window handler */
+   if (mainWin)
+     FrameNum = mainWin->StartOfFrame();
++  if (getenv("SPLIT_IMAGE")) FrameNum = 0; // Check new scanouts, never stale host frames.
+ //--#else
+ //--  /* If FrameNum hits 0 we actually refresh */
+@@ -1467,6 +1501,10 @@ return(0);	// Keeep MSVC happy $NRM
+ /*-------------------------------------------------------------------------------------------------------------*/
+ void VideoULAWrite(int Address, int Value) {
+   int oldValue;
++  if (getenv("SPLIT_IMAGE") && TotalCycles > 4000000 && TotalCycles < 14000000)
++    fprintf(stderr, "ULA %d %d %02x char=%d raster=%d pix=%d until=%d\n",
++      (int)TotalCycles, Address, Value, VideoState.CharLine,
++      VideoState.InCharLineUp, VideoState.PixmapLine, (int)(VideoTriggerCount-TotalCycles));
+   if (Address & 1) {
+     VideoULA_Palette[(Value & 0xf0)>>4]=(Value & 0xf) ^ 7;
+     FastTable_Valid=0;
+@@ -1560,8 +1598,13 @@ static void VideoAddCursor(void) {
+ 		for (int y = CurStart; y <= CurEnd && CurY + y < 500; ++y)
+ 		{
+ 			if (CurY + y >= 0) {
+-				if (CursorOnState)
++				if (CursorOnState) {
+ 				 mainWin->doInvHorizLine(mainWin->cols[7], CurY + y, CurX, CurSize);
++                                 if (getenv("SPLIT_IMAGE"))
++                                   for (int px=0; px<CurSize; ++px)
++                                     if (CurX+px>=0 && CurX+px<800)
++                                       probe_cursor_mask[(CurY+y)*800+CurX+px]=1;
++                                }
+ 			}
+ 		}
+ 	}

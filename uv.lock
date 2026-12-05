@@ -1,0 +1,44 @@
+version = 1
+revision = 5
+requires-python = ">=3.13"
+
+[[package]]
+name = "daad-bbc-bootstrap-tools"
+version = "0.1.0"
+source = { virtual = "." }
+
+[package.optional-dependencies]
+test = [
+    { name = "py65" },
+    { name = "z80" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "py65", marker = "extra == 'test'", specifier = ">=1.2.0" },
+    { name = "z80", marker = "extra == 'test'", specifier = "==1.2.0" },
+]
+provides-extras = ["test"]
+
+[[package]]
+name = "py65"
+version = "1.2.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/15/de/8ceb654608a24ae247ac44443b369f70183d9a39d94e682ddb3c9767b330/py65-1.2.tar.gz", hash = "sha256:e1cb213823fc6ea8aecb219939943144b09439e5c14b3406cb5ca825d5875b93", size = 83481, upload-time = "2024-04-12T20:10:19.351Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/f6/3d/7171f8401bb3cf058d233af314d3e314a348488bd22b2143b3591566a172/py65-1.2.0-py2.py3-none-any.whl", hash = "sha256:8e51f149647f2c2b44e5eb54350057771ccaef97f5f3d593fa3737e44c1ce4b7", size = 60518, upload-time = "2024-04-12T20:10:15.198Z" },
+]
+
+[[package]]
+name = "z80"
+version = "1.2.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/53/90/48ad77da0b0f44dc6ad968ed0a319bb5cab99ca2a1c87423383e3c90c358/z80-1.2.0.tar.gz", hash = "sha256:55631c306d731564a74bd4df00c51abec0d5d72a3afc3c039c7126d7c8cb924c", size = 84176, upload-time = "2026-09-04T22:12:26.547Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/6b/2b/3af4e33f88d96b76f0cf6f3a22804594ec1024c0b85c623026af7cebae33/z80-1.2.0-cp313-cp313-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:ee0a841258161b2f9bcf1dc667b6e75f77e070df5a620755c01b7c4ba6df53df", size = 418288, upload-time = "2026-09-04T22:12:18.977Z" },
+    { url = "https://files.pythonhosted.org/packages/c2/86/16bccc1fb2d39db9f97fa47ec058ce699fc47e2c8ee3fe4e8d7abed4545f/z80-1.2.0-cp313-cp313-manylinux_2_5_i686.manylinux1_i686.manylinux_2_17_i686.manylinux2014_i686.whl", hash = "sha256:9824314a745dd333d96543b445f22278c8e0c9c2d547306119f2118b54ac22f1", size = 409592, upload-time = "2026-09-04T22:12:20.261Z" },
+    { url = "https://files.pythonhosted.org/packages/c6/88/047a4f041062b7a6844855bf7ba8b3b9e54a9766e06431e8fb5c78e3120b/z80-1.2.0-cp313-cp313-musllinux_1_2_i686.whl", hash = "sha256:d513da568ac7bf2360e97818bfcc8160a2e99644b5e9b66ebe49f3cd3c22105a", size = 422594, upload-time = "2026-09-04T22:12:21.515Z" },
+    { url = "https://files.pythonhosted.org/packages/17/6d/447d7a388f54efddba70cbc0a1190c44a6d55e7093e548ac024c3204e5e9/z80-1.2.0-cp313-cp313-musllinux_1_2_x86_64.whl", hash = "sha256:d976bcff401c35ccade5d6528bbecebec04fe56bc6a21915771c3c2e591576f8", size = 418318, upload-time = "2026-09-04T22:12:22.877Z" },
+    { url = "https://files.pythonhosted.org/packages/22/df/d5b9a50598709aa075ebb5aa6da3f12b919d0ab35aa275e46873cf60db3d/z80-1.2.0-cp313-cp313-win32.whl", hash = "sha256:fcae92c6a09fad4ebdc288fd57ec0b74e626475475a75f851c700cd507d0b787", size = 74235, upload-time = "2026-09-04T22:12:24.404Z" },
+    { url = "https://files.pythonhosted.org/packages/f2/80/4bf896b856943ef6fa09d8fce7e51cffee89b612bc6b4c4cc6ebecb41862/z80-1.2.0-cp313-cp313-win_amd64.whl", hash = "sha256:bec8fa1c42609dd8d7ea7915644ea99f2ea83e46817f50bb02a5dd5c7e61d775", size = 75997, upload-time = "2026-09-04T22:12:25.527Z" },
+]
