@@ -59,6 +59,7 @@ MACHINE_NAMES = {
     5: "Atari ST",
     6: "Amiga",
     7: "PCW",
+    9: "BBC",
     13: "HTML",
     14: "Commodore Plus/4",
     15: "MSX2",
@@ -72,6 +73,7 @@ BASE_ADDRESS_BY_MACHINE = {
     5: 0x0000,
     6: 0x0000,
     7: 0x0100,
+    9: 0x8400,
     13: 0x0000,
     14: 0x7080,
     15: 0x0000,
@@ -215,6 +217,8 @@ def parse_ddb_header(reader: BankedFileReader) -> DdbHeader:
     if machine_id not in BASE_ADDRESS_BY_MACHINE:
         raise DdbReaderError(f"unknown DAAD machine ID {machine_id}")
     machine_name = MACHINE_NAMES[machine_id]
+    if machine_id == 9 and raw[2] == 1:
+        machine_name = "BBC Master"
     byte_order = "big" if machine_id in BIG_ENDIAN_MACHINES else "little"
     base_address = BASE_ADDRESS_BY_MACHINE[machine_id]
 

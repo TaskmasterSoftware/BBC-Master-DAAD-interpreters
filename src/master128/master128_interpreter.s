@@ -33,6 +33,8 @@ USER_IER = $FE6E
 
 DDB_BASE = $8400
 DDB_SPECTRUM_ID = 1
+DDB_BBC_ID = 9
+DDB_BBC_MASTER_SUBMACHINE = 1
 SYSMESS_UNKNOWN_INPUT = 6
 SYSMESS_NO_RESPONSE = 8
 DAAD_LANGUAGE_ENGLISH = 1
@@ -372,8 +374,21 @@ validate_ddb:
     lsr a
     lsr a
     lsr a
+    cmp #DDB_BBC_ID
+    beq @check_bbc_submachine
+    ; Existing Spectrum DDBs remain useful for cross-target regression tests.
     cmp #DDB_SPECTRUM_ID
     jne @unsupported
+    jmp @machine_id_ready
+@check_bbc_submachine:
+    lda #2
+    sta read_offset_lo
+    lda #0
+    sta read_offset_hi
+    SAFE_READ_BYTE
+    cmp #DDB_BBC_MASTER_SUBMACHINE
+    jne @unsupported
+@machine_id_ready:
 
     ; Keep the compressed-text table in its sideways-RAM bank. Text references
     ; are expanded on demand so no second copy of the DDB is needed.

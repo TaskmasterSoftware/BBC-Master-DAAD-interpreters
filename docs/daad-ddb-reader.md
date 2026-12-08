@@ -52,8 +52,10 @@ Words are little-endian for the 8-bit targets inspected here; Atari ST and
 Amiga use big-endian words. Pointer values are absolute addresses from the
 target's original load base, not file-relative offsets. The reader subtracts
 that base to produce a file offset. The base table mirrors the supplied DRC
-compiler: Spectrum `&8400`, C64 `&3880`, CPC `&2880`, MSX and PCW `&0100`,
-Plus/4 `&7080`, and zero for the other listed targets.
+compiler: Spectrum and BBC `&8400`, C64 `&3880`, CPC `&2880`, MSX and PCW
+`&0100`, Plus/4 `&7080`, and zero for the other listed targets. BBC machine ID 9
+with submachine ID 1 is identified as BBC Master; the shared `&8400` pointer
+origin does not make it a Spectrum database.
 
 V1 has no external-vector area in its header. The v2/v3 external vectors remain
 raw addresses; their meaning depends on the interpreter and extensions.
