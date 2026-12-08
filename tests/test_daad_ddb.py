@@ -13,13 +13,18 @@ from tools.daad_ddb import (
 )
 
 
-def make_ddb(version: int = 3, machine_id: int = 1, file_size: int = 100) -> bytes:
+def make_ddb(
+    version: int = 3, machine_id: int = 1, file_size: int = 100,
+    submachine_id: int = 0x5F,
+) -> bytes:
     data = bytearray(file_size)
     data[0] = version
     data[1] = machine_id << 4
-    data[2] = 0x5F
+    data[2] = submachine_id
     data[3:8] = bytes((1, 2, 3, 4, 5))
-    base = {1: 0x8400, 2: 0x3880, 3: 0x2880, 4: 0x0100, 5: 0}.get(machine_id, 0)
+    base = {
+        1: 0x8400, 2: 0x3880, 3: 0x2880, 4: 0x0100, 5: 0, 9: 0x8400,
+    }.get(machine_id, 0)
     byte_order = "big" if machine_id == 5 else "little"
     pointer_fields = DDB_V1_POINTER_FIELDS if version == 1 else DDB_POINTER_FIELDS
     for offset in pointer_fields.values():
@@ -164,6 +169,16 @@ class DdbHeaderTests(unittest.TestCase):
         self.assertIsNone(header.file_offsets["compressed_text"])
         self.assertEqual(header.file_offsets["process_table"], 60)
         self.assertEqual(header.file_end_address, 0x8464)
+
+    def test_parses_bbc_master_identity_with_spectrum_pointer_origin(self) -> None:
+        header = parse_ddb_header(BankedFileReader.from_bytes(
+            make_ddb(machine_id=9, submachine_id=1)
+        ))
+        self.assertEqual(header.machine_id, 9)
+        self.assertEqual(header.machine_name, "BBC Master")
+        self.assertEqual(header.submachine_id, 1)
+        self.assertEqual(header.base_address, 0x8400)
+        self.assertEqual(header.file_offsets["process_table"], 60)
 
     def test_uses_big_endian_words_for_atari_st_header(self) -> None:
         header = parse_ddb_header(BankedFileReader.from_bytes(make_ddb(machine_id=5)))
