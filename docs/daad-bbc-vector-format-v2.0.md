@@ -1,7 +1,7 @@
 # BBC DAAD Vector Graphics — BDG v2.0
 
 **Status:** Current binary contract for the graphics designer, reference tools,
-and both BBC Master 128 interpreter builds. Supersedes v1.0.
+BBC Master 128 builds, and the BBC B+ 128 V2+ build. Supersedes v1.0.
 
 ## 1. Changes and design requirements
 
@@ -37,7 +37,8 @@ have changed. Regenerate graphics from source and use a v2 interpreter.
 
 ## 2. Display, coordinates and resources
 
-- Target: Master 128, shadow MODE 129 (the geometry/palette of MODE 1).
+- Target: BBC Master 128 shadow MODE 129 or BBC B+ 128 ordinary MODE 1
+  (identical geometry and palette).
 - Physical pixels: 320×256. Origin bottom-left; X increases right, Y up.
 - Absolute command coordinates: X `0..319`, Y `0..255`.
 - BBC PLOT coordinates: `(4×x,4×y)`, without scaling or rounding.

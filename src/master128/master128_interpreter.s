@@ -7,6 +7,17 @@ DAAD_V3_TEXT_ONLY = 0
 .ifndef DAAD_V3_RASTER
 DAAD_V3_RASTER = 0
 .endif
+.ifndef DAAD_BPLUS128
+DAAD_BPLUS128 = 0
+.endif
+
+.if DAAD_BPLUS128
+TEXT_FONT_BASE = $2400
+BPLUS_ACTIVE_BANK = $23FE
+BPLUS_RESIDENT_BANK = $23FF
+.else
+TEXT_FONT_BASE = $7800
+.endif
 
 OSWRCH = $FFEE
 OSNEWL = $FFE7
@@ -14,14 +25,15 @@ OSRDCH = $FFE0
 OSBYTE = $FFF4
 OSWORD = $FFF1
 OSFILE = $FFDD
+ULA_CONTROL = $FE20
+ULA_PALETTE = $FE21
+.if DAAD_BPLUS128 = 0
 IFR = $FE4D
 IER = $FE4E
 VIA_ORA = $FE41
 VIA_T1CL = $FE44
 VIA_T1CH = $FE45
 VIA_ACR = $FE4B
-ULA_CONTROL = $FE20
-ULA_PALETTE = $FE21
 ACCCON = $FE34
 USER_T1CL = $FE64
 USER_T1CH = $FE65
@@ -30,9 +42,13 @@ USER_T1LH = $FE67
 USER_ACR = $FE6B
 USER_IFR = $FE6D
 USER_IER = $FE6E
+.endif
 
 DDB_BASE = $8400
 DDB_SPECTRUM_ID = 1
+DDB_BBC_ID = 9
+DDB_BBC_MASTER_SUBMACHINE = 1
+DDB_BBC_BPLUS_SUBMACHINE = 2
 SYSMESS_UNKNOWN_INPUT = 6
 SYSMESS_NO_RESPONSE = 8
 DAAD_LANGUAGE_ENGLISH = 1
@@ -50,6 +66,7 @@ PROCESS_CONTINUATION_BYTES = PROCESS_FRAME_CAPACITY * 2
 READ_CACHE_SIZE = 32
 .if DAAD_V3_TEXT_ONLY = 0
 GRAPHICS_FILL_CAPACITY = 512
+.include "master128_fill_workspace.inc"
 .endif
 
 .macro SAFE_READ_BYTE
@@ -67,14 +84,38 @@ GRAPHICS_FILL_CAPACITY = 512
 .endmacro
 
 .segment "CODE"
+.if DAAD_BPLUS128
+.segment "BPLUS_ENTRY"
 .export _start
-.export paging_active ; Test/debug symbol; no extra resident bytes.
+_start:
+    jmp bplus_start
+    jmp bplus_extension_peek
+    jmp bplus_extension_next
+bplus_start:
+    pha
+    lda BPLUS_RESIDENT_BANK
+    sta BPLUS_ACTIVE_BANK
+    sta $F4
+    sta $FE30
+    pla
+    jmp start_interpreter
+.segment "CODE"
+.else
+.export _start
 .if DAAD_V3_TEXT_ONLY
 .export run_process_zero, flags, xmes_error ; Real-ROM test boundaries.
 .endif
 .if DAAD_V3_RASTER
-.export raster_split_installed, condact_xmes, condact_pause
-.export raster_split_saved_user_ier
+.if DAAD_BPLUS128 = 0
+.export raster_split_installed, raster_split_saved_user_ier
+.endif
+.export condact_xmes, condact_pause
+.export validate_raster_pack, raster_display_picture, raster_lz_next
+.export condact_anykey
+.export execute_condacts
+.export raster_full_row_bytes, raster_output_index, raster_encoded_end_lo
+.export raster_data_end_lo, graphics_offset_lo, raster_rows_left_lo
+.export raster_token, raster_run_length, raster_codec, raster_row_buffer
 .endif
 
 _start:
@@ -83,8 +124,16 @@ _start:
 ; &0E03 reads the current inline byte; &0E06 advances then reads it.
     jmp extension_peek
     jmp extension_next
+.endif
+.export paging_active ; Test/debug symbol; no extra resident bytes.
+
+.if DAAD_V3_TEXT_ONLY = 0
+; Banked screen access must execute below the shadow address window.
+.include "master128_shading.inc"
+.endif
 
 .if DAAD_V3_RASTER
+.if DAAD_BPLUS128 = 0
 ; CPU code and the source buffer live in main RAM. Only this low-memory
 ; trampoline may enable shadow mapping: fetching code above &3000 while X
 ; is set would execute screen bytes instead. Each byte restores ACCCON and I.
@@ -104,6 +153,14 @@ raster_shadow_target:
     plp
     rts
 .assert * < $3000, lderror, "shadow trampoline must execute below &3000"
+.else
+; The B+ uses a normal MODE 1 screen in main RAM. Runtime code stays in SWR,
+; so screen writes do not page out the instructions that issue them.
+raster_shadow_store:
+raster_shadow_target:
+    sta $FFFF
+    rts
+.endif
 .endif
 
 start_interpreter:
@@ -128,10 +185,15 @@ start_interpreter:
 
 initialize_game:
 .if DAAD_V3_RASTER
+.if DAAD_BPLUS128 = 0
     lda #0
     sta raster_split_installed
     sta raster_split_active
     sta raster_split_timer_pending
+.else
+    lda #0
+    sta raster_split_active
+.endif
 .endif
     jsr clear_runtime_state
     lda #<save_filename
@@ -160,7 +222,9 @@ initialize_game:
     sta flags + 34
     jsr run_process_zero
 .if DAAD_V3_RASTER
+.if DAAD_BPLUS128 = 0
     jsr raster_restore_split_irq
+.endif
 .endif
     jsr restore_game_text_font
     lda entry_processor_status
@@ -171,19 +235,19 @@ initialize_game:
 clear_runtime_state:
     jsr initialize_flags
     lda #0
-    ldx #0
+    ; initialize_flags returns X=0 after clearing all 256 flags.
 @objects:
     sta objects, x
     inx
     cpx #255
     bne @objects
 
-    ldx #0
+    inx ; Object loop stops at 255.
 @parser_low:
     sta parser_state_start, x
     inx
     bne @parser_low
-    ldx #0
+    ; The low parser page loop wrapped X back to zero.
 @parser_high:
     cpx #(PARSER_STATE_BYTES - 256)
     beq @parser_done
@@ -213,7 +277,11 @@ initialize_video:
     jsr initialize_windows
     lda #22
     jsr OSWRCH
+.if DAAD_BPLUS128
+    lda #1
+.else
     lda #129
+.endif
     jsr OSWRCH
     ldx #3
 @defaults:
@@ -223,9 +291,8 @@ initialize_video:
     bpl @defaults
     lda #1
     sta text_ink
-    lda #0
-    sta text_paper
-    jsr install_graphics_palette
+    ; clear_runtime_state already zeroed text_paper for this cold path.
+    jsr restore_default_palette
     jmp apply_window
 
 apply_text_colours:
@@ -251,7 +318,7 @@ initialize_flags:
     sta flags, x
     inx
     bne @clear
-    lda #128 ; Shadow MODE 1 is always graphics-capable (no mouse/border).
+    lda #128 ; Full-screen MODE 1 is graphics-capable (no mouse/border).
     sta flags + 29
     lda #4
     sta flags + 37
@@ -372,8 +439,25 @@ validate_ddb:
     lsr a
     lsr a
     lsr a
+    cmp #DDB_BBC_ID
+    beq @check_bbc_submachine
+    ; Existing Spectrum DDBs remain useful for cross-target regression tests.
     cmp #DDB_SPECTRUM_ID
     jne @unsupported
+    jmp @machine_id_ready
+@check_bbc_submachine:
+    lda #2
+    sta read_offset_lo
+    lda #0
+    sta read_offset_hi
+    SAFE_READ_BYTE
+.if DAAD_BPLUS128
+    cmp #DDB_BBC_BPLUS_SUBMACHINE
+.else
+    cmp #DDB_BBC_MASTER_SUBMACHINE
+.endif
+    jne @unsupported
+@machine_id_ready:
 
     ; Keep the compressed-text table in its sideways-RAM bank. Text references
     ; are expanded on demand so no second copy of the DDB is needed.
@@ -1547,7 +1631,12 @@ execute_condacts:
     ; Handler addresses are below &4000. Bit 14 sets ISDONE, bit 15 drains
     ; text first. Conditions share this table rather than a second dispatcher.
     pha
+.if DAAD_BPLUS128
     and #$3F
+    ora #$80
+.else
+    and #$3F
+.endif
     sta @dispatch + 2
     pla
     pha
@@ -1795,6 +1884,9 @@ condact_end:
     txs
     lda #0
     sta flags + 38
+    ; BBC presentation policy: pictures share the physical text palette.
+    ; Restore mappings, not logical window pens or any loaded/game state.
+    jsr restore_default_palette
     jsr run_process_zero
     jmp abort_to_basic
 
@@ -1805,7 +1897,9 @@ restart_whole_game:
     ; Drop the old native root return address as well as virtual PROCESS
     ; frames. Repeated END/EXIT restarts must not grow the 6502 stack.
 .if DAAD_V3_RASTER
+.if DAAD_BPLUS128 = 0
     jsr raster_restore_split_irq
+.endif
 .endif
     ldx entry_stack_pointer
     txs
@@ -2172,7 +2266,20 @@ condact_ramsave:
 ; Modal filenames are independent of PARSE (including its queued clauses).
 ; MOS edits a private line; validate the whole reply, never truncate it.
 read_save_filename:
-    PRINT_LITERAL filename_prompt
+    jsr select_save_device
+    bcs @return
+    lda #60
+    sta message_index
+    jsr print_ddb_system_message
+    bcs @return
+    jsr finish_text_output
+    jsr read_save_line
+    bcc read_save_name_value
+@return:
+    rts
+
+; Private modal input: do not consume or replace the parser's pending clauses.
+read_save_line:
     ldx #4
 @control:
     lda save_name_control, x
@@ -2181,12 +2288,14 @@ read_save_filename:
     bpl @control
     lda #0
     jsr call_primary_osword
-    bcc @validate
+    bcc @return
     lda #126 ; Acknowledge MOS Escape without leaving its condition latched.
     jsr OSBYTE
     sec
+@return:
     rts
-@validate:
+
+read_save_name_value:
     tya
     beq @default
     cmp #8
@@ -2225,7 +2334,73 @@ read_save_filename:
     bpl @copy
     jmp prepare_save_metadata
 @bad:
-    PRINT_LITERAL invalid_name_text
+    lda #59
+    sta message_index
+    jsr print_ddb_system_message
+    sec
+    rts
+
+; SAVE/LOAD opt: 0 asks using SM62 and SM54/55 initials; 1 tape; 2 disc.
+; The opt byte is consumed by the ordinary dispatcher, including indirection.
+select_save_device:
+    lda #0
+    sta save_tape_handle
+    lda parameter_one
+    cmp #3
+    bcs @bad
+    tax
+    bne @select
+    lda #54
+    sta message_index
+@initial:
+    jsr get_system_message_cursor
+    bcs @bad
+    jsr read_confirmation_initial
+    bcs @bad
+    and #$DF
+    ldx message_index
+    sta save_device_letters-54, x
+    inc message_index
+    lda message_index
+    cmp #56
+    bne @initial
+@ask:
+    lda #62
+    sta message_index
+    jsr print_ddb_system_message
+    bcs @bad
+    jsr finish_text_output
+    jsr read_save_line
+    bcs @bad
+    tya
+    beq @ask
+    lda save_name_input
+    and #$DF
+    ldx #1
+    cmp save_device_letters
+    beq @chosen
+    inx
+    cmp save_device_letters+1
+    bne @ask
+@chosen:
+    txa
+@select:
+    sta save_device
+    cmp #1
+    bne @disc
+    lda #140 ; MOS *TAPE, 1200 baud.
+    ldx #0
+    jsr OSBYTE
+    clc
+    rts
+@disc:
+    lda #143 ; Service &12 selects DFS (filing-system ID 4).
+    ldx #$12
+    ldy #4
+    jsr OSBYTE
+    cpx #1 ; X=0 when claimed; Master MOS preserves A across OSBYTE.
+    rts
+@bad:
     sec
     rts
 ; Expected catalogue bytes are shared by SAVE's header and LOAD's validation.
@@ -2245,6 +2420,26 @@ prepare_save_metadata:
     lda object_count
     sta save_expected_metadata + 8
     clc
+    rts
+
+; DFS retains only 18 bits of each catalogue address. Encode the same version
+; and count identity into two positive 16-bit addresses rather than "DAAD"
+; as a 32-bit address (which DFS truncates). Payload bytes remain unchanged.
+portable_save_metadata:
+    lda location_count
+    sta save_expected_metadata
+    lda process_count
+    sta save_expected_metadata+1
+    lda ddb_version
+    ora #$D0
+    sta save_expected_metadata+4
+    lda object_count
+    sta save_expected_metadata+5
+    lda #0
+    sta save_expected_metadata+2
+    sta save_expected_metadata+3
+    sta save_expected_metadata+6
+    sta save_expected_metadata+7
     rts
 
 ; Trap MOS filing-system BRKs only for this synchronous OSFILE call.
@@ -2268,10 +2463,17 @@ save_osfile:
     plp
     tsx
     stx save_stack
-    lda save_action
     ldx #<save_control
     ldy #>save_control
+    lda save_device
+    cmp #1
+    beq @tape
+    lda save_action
     jsr OSFILE
+    jmp @success
+@tape:
+    jsr save_tape_transfer
+@success:
     clc
     bcc restore_save_brkv
 save_file_error:
@@ -2285,6 +2487,16 @@ save_file_error:
     sec
 restore_save_brkv:
     php
+    pha
+    ldy save_tape_handle
+    beq @closed
+    lda #0
+    sta save_tape_handle ; Clear first: a close BRK must never retry forever.
+    jsr $FFCE ; OSFIND close, still inside the protected call.
+@closed:
+    pla
+    plp
+    php
     sei
     ldx save_brkv
     stx $0202
@@ -2293,12 +2505,89 @@ restore_save_brkv:
     plp
     rts
 
+; Cassette has no catalogue/verify operations. Use a sequential, bounded
+; stream: the same 12 profile/length bytes followed by flags and actual objects.
+; Never restore live state until the header, complete payload and EOF pass.
+save_tape_transfer:
+    lda #>flags
+    sta tape_byte_source+2
+    lda #>save_staging
+    sta tape_byte_destination+2
+    ldx #<save_filename
+    ldy #>save_filename
+    lda save_action
+    bne :+
+    lda #$80
+    .byte $2C ; BIT absolute skips the following LDA immediate.
+:
+    lda #$40
+    jsr $FFCE ; OSFIND
+    sta save_tape_handle
+    tay
+    beq tape_transfer_error
+    ldx #0
+@header:
+    lda save_action
+    bne @read_header
+    lda save_expected_metadata, x
+    jsr $FFD4 ; OSBPUT
+    jmp @next_header
+@read_header:
+    jsr $FFD7 ; OSBGET
+    bcs tape_transfer_error
+    cmp save_expected_metadata, x
+    bne tape_transfer_error
+@next_header:
+    inx
+    cpx #12
+    bne @header
+    ldx #0
+@flags:
+    jsr tape_state_byte
+    inx
+    bne @flags
+    inc tape_byte_source+2
+    inc tape_byte_destination+2
+@objects:
+    cpx object_count
+    beq @complete
+    jsr tape_state_byte
+    inx
+    bne @objects
+@complete:
+    lda save_action
+    beq @saved
+    jsr $FFD7 ; EOF must follow the exact bounded payload.
+    bcc tape_transfer_error
+@saved:
+    lda #1
+    rts
+tape_state_byte:
+    lda save_action
+    bne tape_byte_read
+tape_byte_source:
+    lda flags, x
+    jmp $FFD4
+tape_byte_read:
+    jsr $FFD7
+    bcs tape_transfer_error
+tape_byte_destination:
+    sta save_staging, x
+    rts
+tape_transfer_error:
+    jmp save_file_error ; Unwind nested transfer frames and close the channel.
+
 ; SAVE uses a validated leaf name in the current MOS filing-system directory.
 ; Its data is the contiguous 256-byte flag table plus actual object positions.
 ; OSFILE catalogue metadata identifies the format and target DDB profile.
 condact_save:
     jsr read_save_filename
     jcs save_load_failed
+    lda save_device
+    cmp #1
+    beq @metadata_ready
+    jsr portable_save_metadata
+@metadata_ready:
     ldx #7
 @metadata:
     lda save_expected_metadata, x
@@ -2321,7 +2610,6 @@ condact_save:
     sta save_control + 13
     sta save_control + 16
     sta save_control + 17
-    lda #0
     jsr save_osfile
     jcs save_load_io_error
     jmp execute_condacts
@@ -2329,29 +2617,38 @@ condact_save:
 condact_load:
     jsr read_save_filename
     jcs save_load_failed
+    lda save_device
+    cmp #1
+    bne @disc
+    lda #$FF
+    jsr save_osfile
+    jcs save_load_io_error
+    jmp @restore
+@disc:
     lda #5 ; OSFILE catalogue information; no bytes loaded yet.
     jsr save_osfile
     jcs save_load_io_error
     cmp #1
     bne @invalid
+@validate_metadata:
     ldx #11
 @metadata:
     lda save_control + 2, x
     cmp save_expected_metadata, x
-    bne @invalid
+    bne @legacy_or_portable
     dex
     bpl @metadata
-
-    ; Verify before writing into live state; reject damaged media without a
-    ; partial restore. OSFILE &FE leaves catalogue information in the block.
-    lda #$FE
-    jsr save_osfile
-    bcs save_load_io_error
-    cmp #1
-    bne @invalid
+    jmp @verified_metadata
+@legacy_or_portable:
+    lda save_expected_metadata+2
+    beq @invalid ; Already tried the portable form.
+    jsr portable_save_metadata
+    jmp @validate_metadata
+@verified_metadata:
 
     ; The catalogue length was checked as 256 + object_count, so this load
-    ; ends immediately after the actual object positions.
+    ; ends immediately after the actual object positions. DFS has no OSFILE
+    ; &FE VERIFY: load to staging, and commit only after the real read succeeds.
     lda #<save_staging
     sta save_control + 2
     lda #>save_staging
@@ -2359,7 +2656,7 @@ condact_load:
     lda #0
     sta save_control + 4
     sta save_control + 5
-    lda #1
+    ; Zero selects our explicit destination, not the file's catalogue address.
     sta save_control + 6
     lda #$FF
     jsr save_osfile
@@ -2369,6 +2666,7 @@ condact_load:
 
     ; Commit only after the whole file was read successfully. The graphics
     ; fill workspace is idle between CondActs and is not part of saved state.
+@restore:
     ldx #0
 @commit_flags:
     lda save_staging, x
@@ -2398,7 +2696,9 @@ condact_load:
     jmp save_load_failed
 
 save_load_io_error:
-    PRINT_LITERAL save_io_error_text
+    lda #57
+    sta message_index
+    jsr print_ddb_system_message
 save_load_failed:
     lda #0
     sta input_pending
@@ -2999,6 +3299,9 @@ condact_indir:
     jcs data_error
 
     ; OSWORD &42 operation &80 copies this byte into the mapped sideways RAM.
+.if DAAD_BPLUS128
+    jsr bplus_write_bank_byte
+.else
     lda #$80
     sta osword_control
     lda #<indir_patch_value
@@ -3023,6 +3326,7 @@ condact_indir:
     ldx #<osword_control
     ldy #>osword_control
     jsr OSWORD
+.endif
 
     ; Keep the just-filled cache coherent with the destructive DDB write.
     lda indir_patch_value
@@ -3040,6 +3344,10 @@ condact_raster_gfx:
     cmp #15
     bne @done
     lda parameter_one
+.if DAAD_BPLUS128
+    bne @done ; B+ has no User VIA; MODE 2 split graphics are unsupported.
+    jmp @mode1
+.else
     beq @mode1
     cmp #2
     bne @done
@@ -3053,11 +3361,14 @@ condact_raster_gfx:
     lda #1
     sta raster_split_active
     bne @done
+.endif
 @mode1:
     lda flags + 29
     and #$BF
     sta flags + 29
+.if DAAD_BPLUS128 = 0
     jsr raster_restore_split_irq
+.endif
 @done:
     jmp execute_condacts
 
@@ -3125,6 +3436,10 @@ condact_display:
     lda buffered_picture_valid
     beq @done
     jsr display_graphics_picture
+    php ; VDU 4 must not replace the renderer's success/error carry.
+    lda #4
+    jsr OSWRCH
+    plp
     jcs data_error
     lda buffered_picture_kind
     bne @done
@@ -3416,7 +3731,10 @@ condact_skip:
     lda entry_next_hi
     adc skip_delta_hi
     sta entry_next_hi
-    jmp execute_condacts
+    ; SKIP terminates this entry immediately. Optimised DRC streams omit
+    ; the FF after a terminator, so continuing would execute another entry's
+    ; bytes (for example the no-picture window-clear fallback after DISPLAY).
+    jmp next_process_entry
 
 ; One DOALL may be active across the process stack. Its owner may call
 ; subprocesses, but their returns must not advance the owner's loop.
@@ -4757,15 +5075,12 @@ condition_hasattr:
     jeq condition_false
     jmp condition_true
 
-; Return the flag index in X and bit mask in condition_value. Only V3
-; HASAT/HASNAT select the alternate bank; SETAT always uses Flags 28–59.
+; Return the flag index in X and bit mask in condition_value. V3
+; HASAT/HASNAT/SETAT select the alternate bank when Flag 53 bit 1 is set.
 prepare_attribute_flag_mask:
     ldx ddb_version
     cpx #3
     bne @attribute_standard_base
-    lda current_opcode
-    cmp #124 ; SETAT is defined on the standard 28–59 flag bank.
-    beq @attribute_standard_base
     lda flags + 53
     and #2
     beq @attribute_standard_base
@@ -5495,6 +5810,7 @@ graphics_read_byte:
 .endif
 
 .if DAAD_V3_RASTER
+.if DAAD_BPLUS128 = 0
 ; B3R1 uses the same bounded graphics map as the native renderer, but keeps
 ; its directory and row decoder independent of the V2+ BDG parser.
 raster_install_split_irq:
@@ -5522,9 +5838,21 @@ raster_install_split_irq:
     sta $0204
     lda #>raster_split_irq
     sta $0205
+    lda $0220
+    sta raster_split_old_event
+    lda $0221
+    sta raster_split_old_event + 1
+    lda #<raster_split_event
+    sta $0220
+    lda #>raster_split_event
+    sta $0221
     lda raster_split_saved_ier
     ora #$82 ; Preserve existing enables and observe vertical sync.
     sta IER
+    lda #14 ; X returns the previous enable state, not an event count.
+    ldx #4
+    jsr OSBYTE
+    stx raster_split_saved_event_enabled
     lda #1
     sta raster_split_installed
     cli
@@ -5534,6 +5862,17 @@ raster_restore_split_irq:
     lda raster_split_installed
     beq @done
     sei
+    lda #13
+    ldx raster_split_saved_event_enabled
+    beq :+
+    lda #14
+:
+    ldx #4
+    jsr OSBYTE
+    lda raster_split_old_event
+    sta $0220
+    lda raster_split_old_event + 1
+    sta $0221
     lda #$02 ; Do not stop or reprogram the MOS System VIA T1 clock.
     sta IER
     lda #$40
@@ -5575,9 +5914,6 @@ raster_restore_split_irq:
 raster_split_irq:
     stx raster_split_saved_x
     sty raster_split_saved_y
-    lda IFR
-    and #$02
-    bne @vsync
     lda USER_IFR
     and #$40
     jeq @chain
@@ -5585,12 +5921,18 @@ raster_split_irq:
     jeq @chain
     cmp #2
     beq @guard
-    lda #0
-    sta raster_split_timer_pending
+    dec raster_split_timer_pending ; Boundary state 1 -> idle.
     lda USER_T1CL ; Acknowledge this split's User VIA T1 event.
     lda USER_ACR
     and #$BF ; Stop free-running boundary IRQs until the next VSYNC.
     sta USER_ACR
+    ; Park the borrowed counter beyond the next frame. BeebEm 4.23's
+    ; underflow-edge state survives a high-counter write: rearming at an
+    ; old short-period wrap can skip the guard IRQ and delay text by 32 rows.
+    ; A long one-shot avoids those inter-frame wraps; the MOS clock is separate.
+    lda #$FF
+    sta USER_T1CL
+    sta USER_T1CH
     jsr raster_restore_mode1_palette
     jsr raster_select_mode1
     jsr raster_restore_mos_clock_irq
@@ -5618,17 +5960,60 @@ raster_split_irq:
     ; far enough to recolour the first text raster.
     lda #$40
     sta IER
-    lda #1
-    sta raster_split_timer_pending
+    dec raster_split_timer_pending ; Guard state 2 -> boundary state 1.
     bne @forward_enabled
 
-@vsync:
+@handled:
+    lda $FC
+    ldx raster_split_saved_x
+    ldy raster_split_saved_y
+    rti
+@chain:
+    lda $FC
+    ldx raster_split_saved_x
+    ldy raster_split_saved_y
+    jmp (raster_split_old_irq)
+
+; MOS may discover/acknowledge CA1 after IRQ1V has already checked it.
+; Its event 4 notification still runs in that case. Preserve the event ABI,
+; chain all unrelated events, and do not expose a newly enabled event 4 to
+; an old handler whose owner had deliberately left that event disabled.
+raster_split_event:
+    php
+    cmp #4
+    bne @chain
+    pha
+    txa
+    pha
+    tya
+    pha
     lda raster_split_active
-    jeq @chain
+    beq @restore
     lda raster_split_timer_pending
-    bne @chain ; MOS may service its clock before acknowledging the same CA1.
+    bne @restore
+    jsr raster_split_start_frame
+@restore:
+    lda raster_split_saved_event_enabled
+    bne @restore_chain
+    pla
+    tay
+    pla
+    tax
+    pla
+    plp
+    rts
+@restore_chain:
+    pla
+    tay
+    pla
+    tax
+    pla
+@chain:
+    plp
+    jmp (raster_split_old_event)
+
+raster_split_start_frame:
     jsr raster_restore_mos_clock_irq
-    ; Leave CA1 pending so the prior MOS handler services vertical sync.
     lda raster_split_saved_acr
     ora #$40 ; Reload the short guard interval at the first underflow.
     sta USER_ACR
@@ -5665,17 +6050,7 @@ raster_split_irq:
     sta USER_IER
     lda #2
     sta raster_split_timer_pending
-    jmp @chain
-@handled:
-    lda $FC
-    ldx raster_split_saved_x
-    ldy raster_split_saved_y
-    rti
-@chain:
-    lda $FC
-    ldx raster_split_saved_x
-    ldy raster_split_saved_y
-    jmp (raster_split_old_irq)
+    rts
 
 raster_restore_mos_clock_irq:
     lda raster_split_saved_ier
@@ -5728,8 +6103,13 @@ raster_restore_mode1_palette:
 ; See docs/master128-v3-split-emulator-check.md.
 RASTER_SPLIT_DELAY = 7664
 RASTER_SPLIT_GUARD = 2048
+.endif
 
 validate_raster_pack:
+.if DAAD_BPLUS128
+    lda #0
+    sta raster_unsupported_mode
+.endif
     lda graphics_size_lo
     ora graphics_size_hi
     jeq @ok ; A missing pack is valid for a text-only game.
@@ -5753,7 +6133,11 @@ validate_raster_pack:
     bne @magic
     jsr graphics_read_byte
     cmp #1
+    beq :+
+    cmp #2
     jne @bad
+:
+    sta raster_format_version
     jsr graphics_read_byte
     jne @bad
     jsr graphics_read_byte
@@ -5847,10 +6231,18 @@ validate_raster_pack:
     jcs @bad
     cmp #1
     beq @mode1
+.if DAAD_BPLUS128
+    cmp #2
+    jne @bad
+    lda #1
+    sta raster_unsupported_mode
+    jmp @bad
+.else
     cmp #2
     jne @bad
     sta raster_entry_mode
     jmp @dimensions
+.endif
 @mode1:
     sta raster_entry_mode
 @dimensions:
@@ -5864,6 +6256,7 @@ validate_raster_pack:
     cmp #2
     jcs @bad
     lda raster_dimension_lo
+    ora raster_dimension_hi
     jeq @bad
     ldx raster_entry_mode
     cpx #1
@@ -6182,7 +6575,17 @@ validate_raster_pack:
     sta graphics_offset_lo
     lda raster_reserved_offset_hi
     sta graphics_offset_hi
-    ldx #4
+    jsr graphics_read_byte
+    jcs @bad
+    sta raster_codec
+    beq :+
+    cmp #1
+    jne @bad
+    lda raster_format_version
+    cmp #2
+    jne @bad
+:
+    ldx #3
 @entry_reserved:
     jsr graphics_read_byte
     jcs @bad
@@ -6198,8 +6601,6 @@ validate_raster_pack:
     sta graphics_offset_lo
     lda raster_rows_offset_hi
     sta graphics_offset_hi
-    lda raster_rows_length_lo
-    sta raster_data_end_lo
     clc
     lda raster_rows_offset_lo
     adc raster_rows_length_lo
@@ -6207,31 +6608,18 @@ validate_raster_pack:
     lda raster_rows_offset_hi
     adc raster_rows_length_hi
     sta raster_data_end_hi
-    lda raster_picture_width_lo
-    sta raster_full_row_bytes
-    lda raster_picture_width_hi
-    ldx raster_entry_mode
-    cpx #1
-    bne @mode2_row_width
-    lsr a
-    ror raster_full_row_bytes
-    lsr a
-    ror raster_full_row_bytes
-    jmp @row_width_ready
-@mode2_row_width:
-    lsr a
-    ror raster_full_row_bytes
-@row_width_ready:
+    jsr raster_picture_row_width
     lda raster_picture_height_lo
     sta raster_rows_left_lo
     lda raster_picture_height_hi
     sta raster_rows_left_hi
+    jsr raster_begin_stream
 @validate_rows:
     lda raster_rows_left_lo
     ora raster_rows_left_hi
     beq @rows_validated
     jsr raster_decode_row
-    jcs @bad
+    bcs @bad
     sec
     lda raster_rows_left_lo
     sbc #1
@@ -6241,12 +6629,14 @@ validate_raster_pack:
     sta raster_rows_left_hi
     jmp @validate_rows
 @rows_validated:
+    lda raster_lz_flags
+    bne @bad
     lda graphics_offset_lo
     cmp raster_data_end_lo
-    jne @bad
+    bne @bad
     lda graphics_offset_hi
     cmp raster_data_end_hi
-    jne @bad
+    bne @bad
     lda raster_next_entry_lo
     sta graphics_offset_lo
     lda raster_next_entry_hi
@@ -6385,6 +6775,11 @@ raster_find_picture:
     jsr graphics_read_byte
     bcs @error
     sta raster_rows_length_hi
+    jsr graphics_read_byte
+    bcs @error
+    cmp #2
+    bcs @error
+    sta raster_codec
     clc
     rts
 @error:
@@ -6440,19 +6835,8 @@ raster_display_picture:
 
     ; Metadata stays immutable: repeated DISPLAY must decode the same width.
     jsr raster_prepare_viewport
-    lda raster_picture_width_lo
-    sta raster_dimension_lo
-    lda raster_picture_width_hi
-    lsr a
-    ror raster_dimension_lo
-    ldx raster_entry_mode
-    cpx #2
-    beq @width_ready
-    lsr a
-    ror raster_dimension_lo
-@width_ready:
-    lda raster_dimension_lo
-    sta raster_full_row_bytes
+    jsr raster_picture_row_width
+    lda raster_full_row_bytes
     cmp raster_row_bytes
     bcc :+
     lda raster_row_bytes
@@ -6486,7 +6870,7 @@ raster_display_picture:
     lda raster_data_end_hi
     cmp graphics_size_hi
     bcc @data_extent_ok
-    jne @bad
+    bne @bad
     lda raster_data_end_lo
     cmp graphics_size_lo
     bcc @data_extent_ok
@@ -6500,6 +6884,7 @@ raster_display_picture:
     lda #0
     sta raster_row_index_lo
     sta raster_row_index_hi
+    jsr raster_begin_stream
 @row:
     lda raster_rows_left_lo
     ora raster_rows_left_hi
@@ -6529,6 +6914,8 @@ raster_display_picture:
     sta raster_rows_left_hi
     jmp @row
 @complete:
+    lda raster_lz_flags
+    bne @bad
     lda graphics_offset_lo
     cmp raster_data_end_lo
     bne @bad
@@ -6542,18 +6929,23 @@ raster_display_picture:
     rts
 
 raster_decode_row:
+    lda #0
+    sta raster_output_index
+    lda raster_codec
+    beq :+
+    jmp raster_lz_row
+:
     ; Bound each compressed row independently and expand into <=80 bytes.
     lda raster_data_end_lo
     sta graphics_stream_end_lo
     lda raster_data_end_hi
     sta graphics_stream_end_hi
-    lda #1
-    sta graphics_stream_bound_enabled
+    ; Startup validation and DISPLAY enable bounds for the complete call.
     jsr graphics_read_byte
-    jcs @bad
+    bcs @bad
     sta raster_encoded_length_lo
     jsr graphics_read_byte
-    jcs @bad
+    bcs @bad
     sta raster_encoded_length_hi
     clc
     lda graphics_offset_lo
@@ -6562,25 +6954,23 @@ raster_decode_row:
     lda graphics_offset_hi
     adc raster_encoded_length_hi
     sta raster_encoded_end_hi
-    jcs @bad
+    bcs @bad
     lda raster_encoded_end_hi
     cmp raster_data_end_hi
     bcc @extent_ok
-    jne @bad
+    bne @bad
     lda raster_encoded_end_lo
     cmp raster_data_end_lo
     bcc @extent_ok
     beq @extent_ok
-    jcs @bad
+@bad:
+    sec
+    rts
 @extent_ok:
     lda raster_encoded_end_lo
     sta graphics_stream_end_lo
     lda raster_encoded_end_hi
     sta graphics_stream_end_hi
-    lda #1
-    sta graphics_stream_bound_enabled
-    lda #0
-    sta raster_output_index
 @token:
     lda graphics_offset_hi
     cmp raster_encoded_end_hi
@@ -6592,7 +6982,7 @@ raster_decode_row:
     bcs @bad
 @read_token:
     jsr graphics_read_byte
-    jcs @bad
+    bcs @bad
     sta raster_token
     and #$7F
     clc
@@ -6610,7 +7000,7 @@ raster_decode_row:
     bmi @repeat
     ldy raster_run_length
 @literal:
-    jsr raster_row_read
+    jsr graphics_read_byte
     bcs @bad
     ldx raster_output_index
     sta raster_row_buffer,x
@@ -6619,7 +7009,7 @@ raster_decode_row:
     bne @literal
     jmp @token
 @repeat:
-    jsr raster_row_read
+    jsr graphics_read_byte
     bcs @bad
     sta raster_run_value
     ldy raster_run_length
@@ -6634,22 +7024,13 @@ raster_decode_row:
 @row_end:
     lda raster_output_index
     cmp raster_full_row_bytes
-    bne @bad
+    bne :+
     clc
     rts
-@bad:
+:
     sec
     rts
-
-raster_row_read:
-    jsr graphics_read_byte
-    jcs @bad
-    clc
-    rts
-@bad:
-    sec
-    rts
-
+.include "master128_lzss.inc"
 .include "master128_raster_output.inc"
 
 .endif
@@ -7012,14 +7393,6 @@ graphics_fill_candidate_visible:
     clc
     rts
 
-read_graphics_pixel:
-    ; OSWORD 9 reads a logical pixel at 32-bit PLOT coordinates.
-    jsr graphics_pixel_to_plot
-    lda #9
-    jsr call_primary_osword
-    lda osword_control + 4
-    rts
-
 graphics_pixel_to_plot:
     lda #0
     sta graphics_plot_x_hi
@@ -7112,46 +7485,16 @@ load_graphics_glyph:
     ; Loads/stores preserve the success/error carry through shared cleanup.
     rts
 
-apply_graphics_fill_pattern:
-    lda graphics_fill_shaded
-    beq @set_bit
-    lda #255
-    sec
-    sbc graphics_fill_pixel_y
-    and #7
-    tax
-    lda graphics_glyph_rows, x
-    sta graphics_fill_row_bits
-    lda graphics_fill_pixel_x_lo
-    and #7
-    tay
-    lda graphics_pixel_bit_masks, y
-    and graphics_fill_row_bits
-    beq @clear_bit
-@set_bit:
-    lda #0
-    beq @flags
-@clear_bit:
-    lda #1
-@flags:
-    eor graphics_fill_flags
-    and #1
-    sta graphics_draw_flags
-    lda graphics_fill_flags
-    and #2
-    ora graphics_draw_flags
-    sta graphics_draw_flags
-    lda graphics_fill_pixel_x_lo
-    sta graphics_pixel_x_lo
-    lda graphics_fill_pixel_x_hi
-    sta graphics_pixel_x_hi
-    lda graphics_fill_pixel_y
-    sta graphics_y
-    jmp plot_graphics_pixel
-
 .endif
 
+restore_default_palette:
+    ; Do not overwrite graphics_palette: it belongs to the buffered PICTURE.
+    ; A later DISPLAY must still install that picture's game-selected palette.
+    ldy #1
+    bne install_palette
 install_graphics_palette:
+    ldy #0
+install_palette:
     ldx #0
 @palette:
     lda #19
@@ -7159,6 +7502,10 @@ install_graphics_palette:
     txa
     jsr OSWRCH
     lda graphics_palette, x
+    cpy #0
+    beq :+
+    lda default_palette, x
+:
     jsr OSWRCH
     lda #0
     jsr OSWRCH
@@ -7171,6 +7518,29 @@ install_graphics_palette:
 
 .if DAAD_V3_TEXT_ONLY = 0
 display_graphics_picture:
+    ldx #31
+@save_workspace:
+    lda $70,x
+    pha
+    dex
+    bpl @save_workspace
+    jsr render_graphics_picture
+    php
+    pla
+    tay
+    ldx #0
+@restore_workspace:
+    pla
+    sta $70,x
+    inx
+    cpx #32
+    bne @restore_workspace
+    tya
+    pha
+    plp
+    rts
+
+render_graphics_picture:
     lda buffered_picture_kind
     bne @subroutine
     lda flags + 29
@@ -7233,6 +7603,10 @@ display_graphics_picture:
     lda parameter_one
     jne @done
 @render:
+    ; VDU 5 hides the hardware text cursor without redefining its shape.
+    ; Window clearing is already complete; restore VDU 4 in condact_display.
+    lda #5
+    jsr OSWRCH
     jsr find_graphics_font
     jcs @bad
     lda graphics_stream_lo
@@ -7455,25 +7829,14 @@ display_graphics_picture:
     sec
     rts
 @call_subroutine_ready:
-    ldx graphics_call_depth
-    lda graphics_offset_lo
-    sta graphics_call_return_lo, x
-    lda graphics_offset_hi
-    sta graphics_call_return_hi, x
-    lda graphics_scale_code
-    sta graphics_call_parent_scale, x
-    lda graphics_mirror_flags
-    sta graphics_call_parent_mirror, x
-    lda graphics_stream_end_lo
-    sta graphics_call_parent_end_lo, x
-    lda graphics_stream_end_hi
-    sta graphics_call_parent_end_hi, x
-    lda graphics_font_id
-    sta graphics_call_parent_font_id, x
-    lda graphics_font_offset_lo
-    sta graphics_call_parent_font_lo, x
-    lda graphics_font_offset_hi
-    sta graphics_call_parent_font_hi, x
+    jsr graphics_call_frame_index
+    ldy #8
+@save_call:
+    lda graphics_live_frame,y
+    sta graphics_call_frames,x
+    dex
+    dey
+    bpl @save_call
     jsr find_graphics_subroutine
     bcs @call_subroutine_bad
     lda graphics_target_font_id
@@ -7518,25 +7881,14 @@ display_graphics_picture:
     lda graphics_call_depth
     beq @done
     dec graphics_call_depth
-    ldx graphics_call_depth
-    lda graphics_call_return_lo, x
-    sta graphics_offset_lo
-    lda graphics_call_return_hi, x
-    sta graphics_offset_hi
-    lda graphics_call_parent_scale, x
-    sta graphics_scale_code
-    lda graphics_call_parent_mirror, x
-    sta graphics_mirror_flags
-    lda graphics_call_parent_end_lo, x
-    sta graphics_stream_end_lo
-    lda graphics_call_parent_end_hi, x
-    sta graphics_stream_end_hi
-    lda graphics_call_parent_font_id, x
-    sta graphics_font_id
-    lda graphics_call_parent_font_lo, x
-    sta graphics_font_offset_lo
-    lda graphics_call_parent_font_hi, x
-    sta graphics_font_offset_hi
+    jsr graphics_call_frame_index
+    ldy #8
+@restore_call:
+    lda graphics_call_frames,x
+    sta graphics_live_frame,y
+    dex
+    dey
+    bpl @restore_call
     jmp @command
 @done:
     lda buffered_picture_kind
@@ -7550,6 +7902,16 @@ display_graphics_picture:
     rts
 @bad:
     sec
+    rts
+
+graphics_call_frame_index:
+    lda graphics_call_depth
+    asl a
+    asl a
+    asl a
+    adc graphics_call_depth ; Depth <= 9: ASL and both sums leave C clear.
+    adc #8
+    tax
     rts
 
 calculate_graphics_clip:
@@ -8026,6 +8388,119 @@ read_required_word:
 @ok:
     rts
 
+.if DAAD_BPLUS128
+.segment "LOWCODE"
+; Code in the selected resident sideways-RAM bank cannot page an asset bank
+; directly. These short routines run below the screen window, change ROMSEL,
+; copy the bounded data, then restore the active interpreter/extension bank.
+bplus_read_bank_block:
+    php
+    sei
+    lda side_address_lo
+    sta bplus_read_load + 1
+    lda side_address_hi
+    clc
+    adc #$80
+    sta bplus_read_load + 2
+    lda extent_bank
+    sta $FE30
+    ldx #0
+bplus_read_copy:
+bplus_read_load:
+    lda $FFFF,x
+    sta ddb_read_cache,x
+    inx
+    cpx read_cache_length
+    bne bplus_read_copy
+    lda BPLUS_ACTIVE_BANK
+    sta $FE30
+    plp
+    rts
+
+.if DAAD_V3_TEXT_ONLY
+bplus_write_bank_byte:
+    php
+    sei
+    lda side_address_lo
+    sta bplus_write_store + 1
+    lda side_address_hi
+    clc
+    adc #$80
+    sta bplus_write_store + 2
+    lda extent_bank
+    sta $FE30
+    lda indir_patch_value
+bplus_write_store:
+    sta $FFFF
+    lda BPLUS_ACTIVE_BANK
+    sta $FE30
+    plp
+    rts
+.endif
+
+; Invoke a DDB-resident native extension while its page is selected. The
+; extension can call the stable &0E03/&0E06 entry points; those temporarily
+; restore the resident page while servicing the read, then return to it.
+bplus_call_extension:
+    sta bplus_saved_a
+    stx bplus_saved_x
+    sty bplus_saved_y
+    php
+    sei
+    lda extension_bank
+    sta BPLUS_ACTIVE_BANK
+    sta $F4
+    sta $FE30
+    lda bplus_saved_a
+    ldx bplus_saved_x
+    ldy bplus_saved_y
+bplus_extension_target:
+    jsr $FFFF
+    cld
+    lda BPLUS_RESIDENT_BANK
+    sta BPLUS_ACTIVE_BANK
+    sta $F4
+    sta $FE30
+    plp
+    rts
+
+bplus_extension_peek:
+    lda #<extension_peek
+    sta bplus_extension_target + 1
+    lda #>extension_peek
+    sta bplus_extension_target + 2
+    jmp bplus_extension_gateway
+bplus_extension_next:
+    lda #<extension_next
+    sta bplus_extension_target + 1
+    lda #>extension_next
+    sta bplus_extension_target + 2
+bplus_extension_gateway:
+    lda BPLUS_ACTIVE_BANK
+    sta bplus_saved_bank
+    lda BPLUS_RESIDENT_BANK
+    sta BPLUS_ACTIVE_BANK
+    sta $F4
+    sta $FE30
+    jsr bplus_extension_target
+    php
+    sta bplus_saved_a
+    stx bplus_saved_x
+    sty bplus_saved_y
+    lda bplus_saved_bank
+    sta BPLUS_ACTIVE_BANK
+    sta $F4
+    sta $FE30
+    ldx bplus_saved_x
+    ldy bplus_saved_y
+    lda bplus_saved_a
+    plp
+    rts
+.endif
+
+.if DAAD_BPLUS128
+.segment "LOWCODE"
+.endif
 read_file_byte:
 .if DAAD_V3_TEXT_ONLY
     lda xmes_map_read
@@ -8166,10 +8641,15 @@ read_file_byte:
 
 @inside_extent:
     lda extent_bank
+.if DAAD_BPLUS128
+    cmp #16
+    jcs @bad
+.else
     cmp #4
     jcc @bad
     cmp #8
     jcs @bad
+.endif
 
     clc
     lda extent_bank_offset_lo
@@ -8183,7 +8663,6 @@ read_file_byte:
 
     lda #0
     sta osword_control
-    lda #0
     sta osword_control + 3
     sta osword_control + 4
     sta osword_control + 6
@@ -8245,10 +8724,14 @@ read_file_byte:
     lda #0
     sta osword_control + 6
 
+.if DAAD_BPLUS128
+    jsr bplus_read_bank_block
+.else
     lda #$42
     ldx #<osword_control
     ldy #>osword_control
     jsr OSWORD
+.endif
     lda #1
     sta read_cache_valid
     lda ddb_read_cache
@@ -8262,6 +8745,9 @@ read_file_byte:
 @bad:
     sec
     rts
+.if DAAD_BPLUS128
+.segment "CODE"
+.endif
 
 print_c_string_xy:
     stx print_text_load + 1
@@ -8306,6 +8792,14 @@ object_location_error:
     bne game_error
 
 data_error:
+.if DAAD_BPLUS128 .and DAAD_V3_RASTER
+    lda raster_unsupported_mode
+    beq :+
+    ldx #<bplus_mode2_error
+    ldy #>bplus_mode2_error
+    jmp print_error_abort
+:
+.endif
     ldx #<data_error_text
     ldy #>data_error_text
     jmp print_error_abort
@@ -8351,7 +8845,9 @@ print_error_abort:
 
 abort_to_basic:
 .if DAAD_V3_RASTER
+.if DAAD_BPLUS128 = 0
     jsr raster_restore_split_irq
+.endif
 .endif
     jsr finish_text_output
     jsr OSNEWL
@@ -8371,28 +8867,20 @@ unsupported_ddb_text:
     .byte "UNSUPPORTED DDB",0
 data_error_text:
     .byte "BAD DDB DATA",0
+.if DAAD_BPLUS128 .and DAAD_V3_RASTER
+bplus_mode2_error:
+    .byte "B+ SUPPORTS MODE 1 PICTURES ONLY",0
+.endif
 game_error_text:
     .byte "GAME ERROR ",0
 unsupported_condact_text:
     .byte "UNSUPPORTED CONDACT",0
 .if DAAD_LANGUAGE_PROFILE = DAAD_LANGUAGE_SPANISH
-filename_prompt:
-    .byte "FICHERO (DAADSAV): ",0
-invalid_name_text:
-    .byte "NOMBRE NO VALIDO",13,0
-save_io_error_text:
-    .byte "ERROR DE FICHERO",13,0
 loaded_text:
     .byte "PARTIDA CARGADA",13,0
 invalid_save_text:
     .byte "NO HAY PARTIDA VALIDA",13,0
 .else
-filename_prompt:
-    .byte "FILE (DAADSAV): ",0
-invalid_name_text:
-    .byte "INVALID FILENAME",13,0
-save_io_error_text:
-    .byte "FILE ERROR",13,0
 loaded_text:
     .byte "GAME LOADED",13,0
 invalid_save_text:
@@ -8411,14 +8899,24 @@ save_metadata_template:
 DONE_TAG = $4000
 FLUSH_TAG = $8000
 .macro HANDLERS h0,h1,h2,h3
+.if DAAD_BPLUS128
+    ; Store bank-relative offsets so the top two bits remain available for
+    ; DAAD's ISDONE and text-flush tags.
+    .word h0 - $8000,h1 - $8000,h2 - $8000,h3 - $8000
+.else
     .assert (h0 & $3FFF) >= _start, lderror, "invalid CondAct address/tag"
     .assert (h1 & $3FFF) >= _start, lderror, "invalid CondAct address/tag"
     .assert (h2 & $3FFF) >= _start, lderror, "invalid CondAct address/tag"
     .assert (h3 & $3FFF) >= _start, lderror, "invalid CondAct address/tag"
     .word h0,h1,h2,h3
+.endif
 .endmacro
 ; Everything through the last condition is addressed using 14 bits.
+.if DAAD_BPLUS128
+.assert get_condition_object >= $8000 .and get_condition_object < $C000, lderror, "B+ CondAct handlers exceed bank window"
+.else
 .assert get_condition_object < $4000, lderror, "CondAct handlers exceed tag space"
+.endif
 condact_dispatch_targets:
     HANDLERS condition_at,condition_notat,condition_atgt,condition_atlt
     HANDLERS condition_present,condition_absent,condition_worn,condition_notworn
@@ -8463,7 +8961,7 @@ condact_dispatch_targets:
 
 .segment "TABLES"
 condact_parameter_counts:
-    .byte $55,$55,$55,$A9,$65,$00,$40,$01
+    .byte $55,$55,$55,$A9,$65,$00,$54,$01
     .byte $40,$56,$55,$69,$A9,$94,$51,$48
     .byte $56,$95,$56,$96,$A6,$A5,$AA,$58
     .byte $82,$18,$95,$10,$0A,$91,$9A,$2A
@@ -8476,16 +8974,17 @@ font_geometry:
     .byte 8,0,1,1,0,1 ; height, flags, bpp, row bytes, glyph count 256.
 .endif
 .if DAAD_V3_RASTER
+.if DAAD_BPLUS128 = 0
     .export raster_split_irq, raster_split_active, raster_split_timer_pending
     .export raster_split_palette, graphics_palette
     .export raster_install_split_irq, raster_restore_split_irq
     .export raster_split_saved_ier, raster_split_saved_acr, raster_split_old_irq
+    .export raster_split_event, raster_split_old_event, raster_split_saved_event_enabled
+.else
+    .export raster_split_active
+.endif
 raster_magic:
     .byte "B3R1"
-raster_pixel_low_masks:
-    .byte $80,$40,$20,$10
-raster_pixel_high_masks:
-    .byte $08,$04,$02,$01
 .endif
 
 decimal_powers_lo:
@@ -8510,6 +9009,7 @@ objects:
 parser_state_start:
 .if DAAD_V3_RASTER
 raster_split_active:       .res 1
+.if DAAD_BPLUS128 = 0
 raster_split_timer_pending:.res 1
 raster_split_installed:    .res 1
 raster_split_saved_ier:    .res 1
@@ -8517,10 +9017,16 @@ raster_split_saved_user_ier: .res 1
 raster_split_saved_latch:  .res 2
 raster_split_saved_acr:    .res 1
 raster_split_old_irq:      .res 2
+raster_split_old_event:    .res 2
+raster_split_saved_event_enabled: .res 1
 raster_split_saved_x:      .res 1
 raster_split_saved_y:      .res 1
 raster_split_palette_value:.res 1
-raster_split_palette:      .res 16 ; Physical colours for future MODE 2 records.
+.endif
+raster_split_palette:      .res 16 ; Parsed MODE 2 palette; B+ rejects those records.
+.if DAAD_BPLUS128
+raster_unsupported_mode:   .res 1
+.endif
 .endif
 extension_vectors:        .res 4
 map_count:                 .res 1
@@ -8765,12 +9271,16 @@ graphics_size_hi:          .res 1
 graphics_total_lo:         .res 1
 graphics_total_hi:         .res 1
 .if DAAD_V3_TEXT_ONLY = 0 .or DAAD_V3_RASTER
+.if DAAD_V3_RASTER
 graphics_offset_lo:        .res 1
 graphics_offset_hi:        .res 1
+.endif
 graphics_byte_result:      .res 1
 graphics_read_active:      .res 1
+.if DAAD_V3_RASTER
 graphics_stream_end_lo:    .res 1
 graphics_stream_end_hi:    .res 1
+.endif
 graphics_stream_bound_enabled:.res 1
 buffered_picture_valid:    .res 1
 .endif
@@ -8864,13 +9374,24 @@ raster_current_byte:       .res 1
 raster_pixel_subindex:     .res 1
 raster_emit_index:         .res 1
 raster_row_buffer:         .res 80
+.segment "IOBUF"
+raster_format_version:     .res 1
+raster_codec:              .res 1
+raster_lz_write:           .res 1
+raster_lz_flags:           .res 1
+raster_lz_bits:            .res 1
+raster_lz_match_lo:        .res 1
+raster_lz_match_hi:        .res 1
+raster_lz_full:            .res 1
+raster_lz_left_lo:         .res 1
+raster_lz_left_hi:         .res 1
+raster_lz_distance:        .res 1
+raster_lz_history:         .res 256
 .endif
 .segment "PARSER"
 text_ink:                  .res 1
 text_paper:                .res 1
 .if DAAD_V3_TEXT_ONLY = 0
-graphics_current_ink:      .res 1
-graphics_current_paper:   .res 1
 graphics_x:                .res 1
 graphics_x_hi:             .res 1
 graphics_y:                .res 1
@@ -8884,7 +9405,6 @@ graphics_line_start_y:     .res 1
 graphics_bound_lo:         .res 1
 graphics_bound_hi:         .res 1
 graphics_bound_exclusive:  .res 1
-graphics_draw_flags:       .res 1
 graphics_clip_left_lo:     .res 1
 graphics_clip_left_hi:     .res 1
 graphics_clip_right_lo:    .res 1
@@ -8893,11 +9413,6 @@ graphics_clip_bottom_lo:   .res 1
 graphics_clip_bottom_hi:   .res 1
 graphics_clip_top_lo:      .res 1
 graphics_clip_top_hi:      .res 1
-graphics_pixel_x_lo:       .res 1
-graphics_pixel_x_hi:       .res 1
-graphics_plot_x_hi:        .res 1
-graphics_plot_y_lo:        .res 1
-graphics_plot_y_hi:        .res 1
 .endif
 parser_state_end:
 PARSER_STATE_BYTES = parser_state_end - parser_state_start
@@ -8915,17 +9430,28 @@ save_brkv:                .res 2
 save_stack:               .res 1
 save_action:              .res 1
 save_status:              .res 1
+save_device:              .res 1
+save_tape_handle:         .res 1
+save_device_letters:      .res 2
 save_expected_metadata:   .res 12
 ; The previously reserved OSWORD scratch area is large enough for MOS's
 ; full line editor; do not alias the command line or queued quoted speech.
 save_name_input = osword_control + 10
 .if DAAD_V3_TEXT_ONLY = 0
+graphics_live_frame:
+graphics_offset_lo:        .res 1
+graphics_offset_hi:        .res 1
+graphics_scale_code:       .res 1
+graphics_mirror_flags:     .res 1
+graphics_stream_end_lo:    .res 1
+graphics_stream_end_hi:    .res 1
 graphics_font_id:          .res 1
+graphics_font_offset_lo:   .res 1
+graphics_font_offset_hi:   .res 1
+.assert * - graphics_live_frame = 9, error, "vector call frame layout"
 graphics_font_count:       .res 1
 graphics_font_directory_lo:.res 1
 graphics_font_directory_hi:.res 1
-graphics_font_offset_lo:   .res 1
-graphics_font_offset_hi:   .res 1
 graphics_glyph:            .res 1
 graphics_glyph_offset_hi:  .res 1
 graphics_font_row:         .res 1
@@ -8946,8 +9472,6 @@ graphics_block_right_hi:   .res 1
 graphics_block_bottom:     .res 1
 graphics_block_top:        .res 1
 graphics_call_depth:       .res 1
-graphics_scale_code:       .res 1
-graphics_mirror_flags:     .res 1
 graphics_child_scale:      .res 1
 graphics_child_mirror:     .res 1
 graphics_target_id:        .res 1
@@ -8958,45 +9482,18 @@ graphics_scale_sign:       .res 1
 graphics_scale_product_lo: .res 1
 graphics_scale_product_hi: .res 1
 graphics_scale_repeats:    .res 1
-graphics_call_return_lo:   .res 10
-graphics_call_return_hi:   .res 10
-graphics_call_parent_scale:.res 10
-graphics_call_parent_mirror:.res 10
-graphics_call_parent_end_lo:.res 10
-graphics_call_parent_end_hi:.res 10
-graphics_call_parent_font_id:.res 10
-graphics_call_parent_font_lo:.res 10
-graphics_call_parent_font_hi:.res 10
+graphics_call_frames:      .res 90 ; Ten complete nine-byte return frames.
 graphics_command_count_lo: .res 1
 graphics_command_count_hi: .res 1
 graphics_opcode:          .res 1
 graphics_command_x_hi:    .res 1
-graphics_fill_flags:       .res 1
 graphics_fill_target:      .res 1
-graphics_fill_count:       .res 2
-graphics_fill_head:        .res 2
-graphics_fill_index:       .res 2
-graphics_fill_record:      .res 2
-graphics_fill_base_y:      .res 1
-graphics_fill_shaded:      .res 1
 graphics_fill_colour:      .res 1
-graphics_fill_left:        .res 2
-graphics_fill_right:       .res 2
-graphics_fill_min:         .res 2
-graphics_fill_max:         .res 2
-graphics_fill_scan_x:      .res 2
 graphics_fill_scan_left:   .res 2
 graphics_fill_scan_right:  .res 2
-graphics_fill_parent_y:    .res 1
-graphics_fill_direction:   .res 1
 graphics_fill_skip:        .res 2
-graphics_fill_candidate_x_lo:.res 1
-graphics_fill_candidate_x_hi:.res 1
-graphics_fill_candidate_y:.res 1
-graphics_fill_pixel_x_lo: .res 1
-graphics_fill_pixel_x_hi: .res 1
-graphics_fill_pixel_y:    .res 1
-graphics_fill_row_bits:   .res 1
+graphics_fill_parent_y:    .res 1
+graphics_fill_base_y:      .res 1
 graphics_glyph_rows:      .res 8
 graphics_fill_spans: .res GRAPHICS_FILL_CAPACITY * 5
 ; SAVE/LOAD run between graphics commands, when the span buffer is idle.
@@ -9021,6 +9518,12 @@ map_source_lo:
     .res 1
 map_source_hi:
     .res 1
+.if DAAD_BPLUS128
+bplus_saved_a:             .res 1
+bplus_saved_x:             .res 1
+bplus_saved_y:             .res 1
+bplus_saved_bank:          .res 1
+.endif
 .if DAAD_V3_TEXT_ONLY
 asset_map_flags:
     .res 1

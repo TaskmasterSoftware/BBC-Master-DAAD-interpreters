@@ -209,6 +209,7 @@ def plan_assets(
     *,
     graphics_after_ddb: bool = False,
     xmessages_size: int = 0,
+    allowed_banks: tuple[int, ...] | frozenset[int] | set[int] | range = range(4, 8),
 ) -> Master128AssetMap:
     """Plan a layout; opt into the raster BASIC loader's sequential placement.
 
@@ -221,10 +222,16 @@ def plan_assets(
     if xmessages_size and not graphics_after_ddb:
         raise MemoryMapError("XMessages require sequential DDB/graphics/message placement")
     ordered_banks = tuple(banks)
+    allowed = frozenset(
+        bank for bank in allowed_banks
+        if not isinstance(bank, bool) and isinstance(bank, int)
+    )
     if len(set(ordered_banks)) != len(ordered_banks):
         raise MemoryMapError("sideways-RAM banks must not be repeated")
-    if any(isinstance(bank, bool) or not isinstance(bank, int) or bank not in range(4, 8) for bank in ordered_banks):
-        raise MemoryMapError("sideways-RAM bank IDs must be in 4..7")
+    if any(isinstance(bank, bool) or not isinstance(bank, int) or bank not in allowed for bank in ordered_banks):
+        if allowed == frozenset(range(4, 8)):
+            raise MemoryMapError("sideways-RAM bank IDs must be in 4..7")
+        raise MemoryMapError(f"sideways-RAM bank IDs must be in {sorted(allowed)}")
     if tuple(sorted(ordered_banks)) != ordered_banks:
         raise MemoryMapError("sideways-RAM banks must be supplied in ascending order")
     total = ddb_size + graphics_size + xmessages_size

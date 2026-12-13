@@ -1,4 +1,10 @@
-# BBC V3 raster picture format, version 1
+# BBC V3 raster picture format, revisions 1 and 2
+
+For third-party import/export implementations, use the standalone
+[B3R1 graphics interoperability specification](daad-v3-graphics-interoperability.md).
+It consolidates the binary contract, native bit packing, both codecs, verified
+complete-file examples and current host/native compatibility exceptions.
+This page retains format history, operational notes and sizing reports.
 
 **Status: MODE 1 and MODE 2 implemented; MODE 2 has a known boundary limitation.**
 MODE 2 conversion, decoding and clipping are in place, but repeated BeebEm
@@ -16,9 +22,11 @@ format, not an original DAAD platform's file format.
 - Load the complete graphics file at startup into available sideways RAM,
   alongside the DDB. Do not read the disk during `PICTURE` or `DISPLAY`, and
   do not copy a complete decoded image into main RAM.
-- Store pixels as BBC-native screen bytes, compressed independently by scan
-  line with a small PackBits-style RLE. Decode one row at a time through an
-  80-byte maximum row buffer.
+- Store pixels as BBC-native screen bytes. Revision 1 uses per-scanline RLE;
+  revision 2 also supports an independent LZSS256 stream per picture.
+  Both decode one row at a time through an 80-byte maximum row buffer.
+- The PNG converter selects the smaller payload per picture by default.
+  Use `--compression rle` or `--compression lzss` to force one codec.
 - Keep a per-picture BBC physical-colour palette in each picture record.
 - Support MODE 1 pictures up to 320×256 and MODE 2 pictures up to 160×96.
   Smaller pictures are allowed; neither mode scales an image.
@@ -30,6 +38,11 @@ banked asset store. With the current loader's 16-bit combined-file map, the
 DDB plus graphics and XMES files must fit within 65,535 bytes and the actual usable
 sideways-RAM banks. The 64 KiB physical total is not a promise that all four
 banks are free.
+
+The B+ 128 V3 raster build uses the same B3R1 file and supports MODE 1 pictures.
+It rejects MODE 2 split-picture records because the B+ runtime has no equivalent
+to the Master User VIA raster-timer path. This target limit does not change the
+container format or the Master MODE 2 implementation.
 
 `GFX 2 15` enables the 96-pixel MODE 2 picture band. All 96 rows are available
 to the picture: the timing separator is a separate eight-pixel row below it.
@@ -77,7 +90,7 @@ the header. There is no load address or disk wrapper in the file.
 | Offset | Size | Meaning |
 | ---: | ---: | --- |
 | 0 | 4 | ASCII magic `B3R1` |
-| 4 | 1 | Format version, exactly `1` |
+| 4 | 1 | Revision: `1` (RLE only) or `2` (RLE and/or LZSS256) |
 | 5 | 1 | Header flags, exactly `0` |
 | 6 | 2 | Picture count |
 | 8 | 2 | Directory offset, exactly `16` |
@@ -99,13 +112,19 @@ There are `picture_count` entries in ascending picture-ID order. IDs are unique.
 | 2 | 2 | Width in pixels |
 | 4 | 2 | Height in pixels |
 | 6 | 2 | Palette offset |
-| 8 | 2 | Compressed row-data offset |
-| 10 | 2 | Compressed row-data length |
-| 12 | 4 | Reserved, exactly zero |
+| 8 | 2 | Compressed picture-data offset |
+| 10 | 2 | Compressed picture-data length |
+| 12 | 1 | Codec: `0` = per-row RLE; `1` = whole-picture LZSS256 |
+| 13 | 3 | Reserved, exactly zero |
 
 Each range must lie wholly inside the file and outside the header/directory.
-A directory entry's palette length is implied by its mode. Its row-data length
-is the exact sum of its `height` row records.
+A current native-validation adjacency exception is documented in the
+[interoperability guide](daad-v3-graphics-interoperability.md#8-runtime-context-and-implementation-compatibility);
+writers should place each palette before its own data.
+A directory entry's palette length is implied by its mode. Codec 1 requires
+revision 2. Revision 2 may mix both codecs, modes and independent palettes.
+For codec 0, data length is the sum of its `height` row records; for codec 1,
+it is the length of one compressed stream without row headers.
 
 Palette ranges may alias only when both records have the same mode and exactly
 the same palette start and end offsets. Pictures with identical final logical-pen
@@ -114,7 +133,7 @@ layout. Partial palette overlaps and cross-mode palette overlaps are invalid.
 Palettes must never overlap row data, and row-data ranges must never overlap
 each other, even when their bytes or complete extents are identical.
 
-### Palette and rows
+### Palette and codec 0 rows
 
 The palette is the mode's exact number of single-byte colour values described
 above. It is followed, at the separate data offset, by exactly `height` row
@@ -135,11 +154,36 @@ width, short output, unused trailing bytes, or a row length outside the
 picture's declared data range make the picture invalid. The decoder does not
 need an end marker.
 
+### Codec 1: LZSS256
+
+The uncompressed data is the concatenation of all native screen-byte rows,
+left to right, top to bottom: exactly `row_bytes * height` bytes. There are no
+row-length words in the compressed stream.
+
+Read one flag byte, then up to eight tokens in least-significant-bit-first order:
+
+- Flag bit 1: one following byte is a literal.
+- Flag bit 0: two following bytes are `distance_minus_one` and `length_minus_three`.
+  Copy `3..258` bytes from `1..256` bytes behind the current output position.
+
+Matches may overlap and cross scanline boundaries. The 256-byte history resets
+at the start of every picture, including repeated DISPLAY calls; a match may
+not reference bytes preceding that picture. Stop at the exact uncompressed
+picture length. Unused high flag bits must be zero, the last match must not
+overrun that length, and the compressed extent must be consumed exactly.
+Truncation, trailing bytes, invalid initial distances and overlong matches
+are errors, not partial pictures or silent fallbacks.
+
+The BBC decoder keeps its history in main RAM and decodes every source row
+even when a window clips the destination. It restores main-RAM mapping after
+shadow-screen writes. No full decompressed picture buffer is allocated.
+See [integration and test package](master128-lzss256.md).
+
 The uncompressed upper bounds are 20,480 bytes for a full MODE 1 image and
-7,680 bytes for a full MODE 2 band, excluding the small directory, palette,
-and per-row length words. RLE can expand data that is not repetitive; the
-converter must store a literal row when that is smaller and report the final
-pack size before packaging.
+7,680 bytes for a full MODE 2 band. Directory, palette and compression
+overheads are additional. Either codec can expand incompressible data;
+automatic selection compares complete encoded payloads, including the
+per-row length words needed by RLE, and reports the final container size.
 
 ### PNG converter and sizing sample
 
@@ -301,12 +345,14 @@ Native packing, with pixels numbered left-to-right inside each byte:
 
 ## Loading and failure policy
 
-At startup, the loader opens the optional graphics file, checks its exact
-length, and copies it to unused sideways RAM without changing the existing
-FONT slot or DDB. Before Process 0, the interpreter validates the header, directory order, IDs, modes,
+At startup, the loader opens the optional graphics file and copies nonempty
+graphics to unused sideways RAM without changing the existing FONT slot or
+DDB. The BASIC loader treats a zero-byte GR as absent; it is not a valid
+B3R1 file. Before Process 0, the interpreter checks the exact declared length
+and validates the header, directory order, IDs, modes,
 dimensions, reserved bytes, palette ranges, offsets, and all row-stream
-boundaries before starting the game. A missing graphics file is valid only
-for a text-only game; if the DDB contains a picture reference, its normal
+boundaries before starting the game. A missing graphics file is accepted
+without statically inspecting the DDB for picture references; its normal
 `PICTURE` lookup simply fails when no matching pack record exists.
 
 Malformed headers, impossible extents, invalid palettes, or bad row streams

@@ -136,10 +136,6 @@ extension_invoke:
     bpl @save_zp
     lda $F4
     pha
-    lda extension_bank
-    bmi @pointers
-    jsr extension_select_bank
-@pointers:
     ldx #3
 @bases:
     lda extension_bases, x
@@ -152,12 +148,45 @@ extension_invoke:
     sta $75
     ldx #0
     ldy parameter_two
+.if DAAD_BPLUS128
+    lda extension_bank
+    bmi @invoke_direct
+    lda @invoke + 1
+    sta bplus_extension_target + 1
+    lda @invoke + 2
+    sta bplus_extension_target + 2
+    ldx #0
+    ldy parameter_two
+    lda parameter_one
+    jsr bplus_call_extension
+    jmp @invoke_done
+@invoke_direct:
+    ldx #0
+    ldy parameter_two
     lda parameter_one
 @invoke:
     jsr $FFFF
+.else
+    lda extension_bank
+    bmi :+
+    jsr extension_select_bank
+:
+    lda parameter_one
+@invoke:
+    jsr $FFFF
+.endif
+@invoke_done:
     cld
+.if DAAD_BPLUS128
+    lda BPLUS_RESIDENT_BANK
+    sta BPLUS_ACTIVE_BANK
+    sta $F4
+    sta $FE30
+    pla ; Discard the saved ROM selection; B+ runtime code stays paged in.
+.else
     pla
     jsr extension_select_bank
+.endif
     lda $74
     sta condact_cursor_lo
     lda $75
@@ -173,6 +202,7 @@ extension_invoke:
     sta read_cache_valid ; The routine may have changed database bytes.
     jmp refresh_cached_sentence
 
+.if DAAD_BPLUS128 = 0
 extension_select_bank:
     php
     sei
@@ -180,6 +210,7 @@ extension_select_bank:
     sta $FE30
     plp
     rts
+.endif
 
 extension_bases:
     .word flags, objects

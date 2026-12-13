@@ -1,11 +1,13 @@
+    5 VDU 6
    10 REM BBC V3 text-only loader. DAADRUN, <game>DB, FONT; optional <game>XM.
    20 REM FONT is 2048 raw bytes; it is loaded at &7800 before DAADRUN starts.
    30 liveMask%=0
    40 MODE 132:HIMEM=&7200
-   50 ddbChan%=0:fontChan%=0:runChan%=0:xmesChan%=0
+   50 ddbChan%=0:fontChan%=0:fontProbe%=0:runChan%=0:xmesChan%=0
    60 ON ERROR GOTO 900
    70 IF liveMask%<0 OR liveMask%>15 THEN PROCfail("Invalid live bank mask")
-   80 DIM buffer% 255,verify% 255,control% 9,registers% 3,banks%(3)
+   80 DIM buffer% 255,verify% 255,control% 11,registers% 3,banks%(3)
+   85 DIM scanBuffer% 511,gameNames$(30)
    90 PRINT "MASTER 128 DAAD V3 TEXT"
    95 PROCosbyte(&83,0,0):IF X%+256*Y%>&0E00 THEN PROCfail("DAADRUN needs free RAM at &0E00")
   100 PROCosbyte(&44,0,0):ramMask%=X% AND 15
@@ -18,8 +20,8 @@
   170 IF (eligibleMask% AND 2^(bank%-4))<>0 THEN banks%(bankCount%)=bank%:bankCount%=bankCount%+1
   180 NEXT
   190 IF bankCount%=0 THEN PROCfail("No unused sideways RAM banks")
-  200 INPUT "Game name (1-5 characters)";game$
-  210 IF LEN(game$)<1 OR LEN(game$)>5 THEN PROCfail("Use a 1-5 character game name")
+  195 OSCLI "DRIVE 0":OSCLI "DIR $"
+  200 PROCdiscoverGames:PROCchooseGame
   220 ddb$=game$+"DB":font$="FONT":xmes$=game$+"XM"
   230 PRINT "Files: ";ddb$;" + ";font$
   240 ddbChan%=OPENIN(ddb$)
@@ -30,33 +32,35 @@
   290 IF fontChan%=0 THEN PROCfail("Cannot open FONT file")
   300 fontSize%=EXT#fontChan%
   310 IF fontSize%<>2048 THEN PROCfail("FONT must be exactly 2048 bytes")
-  312 xmesChan%=OPENIN(xmes$):xmesSize%=0
+  311 fontProbe%=OPENIN(game$+"FN")
+  312 IF fontProbe%<>0 THEN PROCselectFont
+  313 xmesChan%=OPENIN(xmes$):xmesSize%=0
   314 IF xmesChan%<>0 THEN xmesSize%=EXT#xmesChan%
-  316 IF xmesChan%<>0 AND (xmesSize%<1 OR xmesSize%>65535) THEN PROCfail("Invalid XM length")
-  318 IF ddbSize%+xmesSize%>65535 THEN PROCfail("Combined assets exceed 65535 bytes")
-  320 IF ddbSize%+xmesSize%>bankCount%*16384 THEN PROCfail("Assets exceed unused RAM")
-  330 runChan%=OPENIN("DAADRUN")
-  340 IF runChan%=0 THEN PROCfail("Cannot open DAADRUN - copy one language build here")
-  350 runSize%=EXT#runChan%:CLOSE#runChan%:runChan%=0
-  360 IF runSize%<1 OR runSize%>&4000 THEN PROCfail("Invalid DAADRUN length")
-  370 PRINT "Loading and verifying..."
-  380 mapCount%=0
-  390 PROCload(ddbChan%,0,ddbSize%)
-  395 IF xmesSize%>0 THEN PROCload(xmesChan%,ddbSize%,xmesSize%)
-  400 FOR i%=0 TO 2047
-  410 ?(&7800+i%)=BGET#fontChan%
-  420 NEXT
-  430 CLOSE#ddbChan%:ddbChan%=0
-  440 CLOSE#fontChan%:fontChan%=0
-  445 IF xmesChan%<>0 THEN CLOSE#xmesChan%:xmesChan%=0
-  450 ?&7300=mapCount%:PROCword(&7301,ddbSize%)
-  460 PROCword(&7340,PAGE)
-  470 ?&7342=0
-  475 IF xmesSize%>0 THEN PROCword(&7303+7*mapCount%,xmesSize%):?&7342=2
-  480 PROCmakeLaunch
-  490 PRINT "Starting DAADRUN..."
-  500 CALL &7200
-  510 END
+  315 IF xmesChan%<>0 AND (xmesSize%<1 OR xmesSize%>65535) THEN PROCfail("Invalid XM length")
+  316 IF ddbSize%+xmesSize%>65535 THEN PROCfail("Combined assets exceed 65535 bytes")
+  317 IF ddbSize%+xmesSize%>bankCount%*16384 THEN PROCfail("Assets exceed unused RAM")
+  318 runChan%=OPENIN("DAADRUN")
+  319 IF runChan%=0 THEN PROCfail("Cannot open DAADRUN - copy one language build here")
+  320 runSize%=EXT#runChan%:CLOSE#runChan%:runChan%=0
+  321 IF runSize%<1 OR runSize%>&4200 THEN PROCfail("Invalid DAADRUN length")
+  322 PRINT "Loading and verifying..."
+  323 mapCount%=0
+  324 PROCload(ddbChan%,0,ddbSize%)
+  325 IF xmesSize%>0 THEN PROCload(xmesChan%,ddbSize%,xmesSize%)
+  326 FOR i%=0 TO 2047
+  327 ?(&7800+i%)=BGET#fontChan%
+  328 NEXT
+  329 CLOSE#ddbChan%:ddbChan%=0
+  330 CLOSE#fontChan%:fontChan%=0
+  331 IF xmesChan%<>0 THEN CLOSE#xmesChan%:xmesChan%=0
+  332 ?&7300=mapCount%:PROCword(&7301,ddbSize%)
+  333 PROCword(&7340,PAGE)
+  334 ?&7342=0
+  335 IF xmesSize%>0 THEN PROCword(&7303+7*mapCount%,xmesSize%):?&7342=2
+  336 PROCmakeLaunch
+  337 PRINT "Starting DAADRUN..."
+  338 CALL &7200
+  339 END
   900 erl%=ERL:ON ERROR OFF
   910 REPORT:PRINT " at BASIC line ";erl%
   920 PROCstop
@@ -69,6 +73,7 @@
   981 ON ERROR OFF
   982 IF ddbChan%<>0 THEN CLOSE#ddbChan%
   984 IF fontChan%<>0 THEN CLOSE#fontChan%
+  985 IF fontProbe%<>0 THEN CLOSE#fontProbe%
   986 IF runChan%<>0 THEN CLOSE#runChan%
   987 IF xmesChan%<>0 THEN CLOSE#xmesChan%
   988 PRINT "Load stopped; sideways RAM may contain partial data."
@@ -118,6 +123,66 @@
  1620 !registers%=USR(&FFF4)
  1630 X%=registers%?1:Y%=registers%?2
  1640 ENDPROC
+  1800 DEF PROCselectFont
+  1810 fontSize%=EXT#fontProbe%
+  1820 IF fontSize%<>2048 THEN PROCfail("FN must be exactly 2048 bytes")
+  1830 CLOSE#fontChan%
+  1840 fontChan%=fontProbe%:fontProbe%=0:font$=game$+"FN"
+  1850 ENDPROC
+  2000 DEF PROCdiscoverGames
+  2010 PROCreadCatalogue:gameCount%=0
+  2020 fileCount%=?(scanBuffer%+261) DIV 8
+  2030 IF fileCount%>31 THEN PROCfail("Invalid DFS catalogue")
+  2040 FOR fileIndex%=0 TO fileCount%-1
+  2050 entry%=8+fileIndex%*8
+  2060 IF (?(scanBuffer%+entry%+7) AND &7F)=ASC("$") THEN PROCcheckDatabase
+  2070 NEXT
+  2080 PROCsortGames
+  2090 ENDPROC
+  2100 DEF PROCcheckDatabase
+  2110 fileName$=""
+  2120 FOR charIndex%=0 TO 6
+  2130 char%=?(scanBuffer%+entry%+charIndex%)
+  2140 IF char%<>32 THEN fileName$=fileName$+CHR$(char%)
+  2150 NEXT
+  2160 IF LEN(fileName$)<3 THEN ENDPROC
+  2170 IF RIGHT$(fileName$,2)<>"DB" THEN ENDPROC
+  2180 game$=LEFT$(fileName$,LEN(fileName$)-2)
+  2190 IF LEN(game$)<1 OR LEN(game$)>5 THEN ENDPROC
+  2200 IF gameCount%>=31 THEN PROCfail("Too many games on disk")
+  2210 gameNames$(gameCount%)=game$:gameCount%=gameCount%+1
+  2220 ENDPROC
+  2300 DEF PROCsortGames
+  2310 IF gameCount%<2 THEN ENDPROC
+  2320 FOR i%=0 TO gameCount%-2
+  2330 FOR j%=i%+1 TO gameCount%-1
+  2340 IF gameNames$(j%)<gameNames$(i%) THEN temp$=gameNames$(i%):gameNames$(i%)=gameNames$(j%):gameNames$(j%)=temp$
+  2350 NEXT:NEXT
+  2360 ENDPROC
+  2400 DEF PROCchooseGame
+  2410 IF gameCount%=0 THEN PROCfail("No game DB files found")
+  2420 game$=gameNames$(0)
+  2430 IF gameCount%=1 THEN ENDPROC
+  2440 PRINT "Games found:"
+  2450 FOR menuIndex%=0 TO gameCount%-1
+  2460 PRINT menuIndex%+1;") ";gameNames$(menuIndex%)
+  2470 NEXT
+  2480 REPEAT
+  2490 INPUT "Select game number";choice$
+  2500 choice%=VAL(choice$)
+  2510 IF choice%<1 OR choice%>gameCount% THEN PRINT "Enter 1 to ";gameCount%
+  2520 UNTIL choice%>=1 AND choice%<=gameCount%
+  2530 game$=gameNames$(choice%-1)
+  2540 ENDPROC
+  2600 DEF PROCreadCatalogue
+  2610 FOR sector%=0 TO 1
+  2620 ?control%=0:!(control%+1)=scanBuffer%+sector%*256
+  2630 ?(control%+5)=3:?(control%+6)=&53
+  2640 ?(control%+7)=0:?(control%+8)=sector%:?(control%+9)=&21
+  2650 A%=&7F:X%=control% MOD 256:Y%=control% DIV 256:CALL &FFF1
+  2660 IF ?(control%+10)<>0 THEN PROCfail("Cannot read DFS catalogue")
+  2670 NEXT
+  2680 ENDPROC
  3000 DEF PROCmakeLaunch
  3010 REM Protected launch code &7200-&72EF; saved BRKV/SP at &72F0-&72F2.
  3020 REM DDB extent map &7300-&733C; original PAGE at &7340.

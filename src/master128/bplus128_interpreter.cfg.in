@@ -1,0 +1,21 @@
+MEMORY {
+    CODE: start = $8000, size = $4000, file = %O, fill = no;
+    ENTRY: start = $0E00, size = $0020, file = "../../generated-artifacts/bplus128_@PROFILE@_entry.bin", fill = no;
+    WORK: start = $0E20, size = $12E0, file = "", fill = no;
+    LOWRAM: start = $2100, size = $02FE, file = "../../generated-artifacts/bplus128_@PROFILE@_lowram.bin", fill = no;
+}
+
+SEGMENTS {
+    BPLUS_ENTRY: load = ENTRY, type = ro;
+    CODE: load = CODE, type = ro;
+    LOWCODE: load = LOWRAM, type = ro;
+    TABLES: load = LOWRAM, type = ro, optional = yes;
+    FLAGS: load = WORK, type = bss, optional = yes;
+    OBJECTS: load = WORK, type = bss, optional = yes;
+    PARSER: load = WORK, type = bss, optional = yes;
+    IOBUF: load = WORK, type = bss, optional = yes;
+    PROCESS_STACK: load = WORK, type = bss, optional = yes;
+    PROCESS_CONTINUATIONS: load = WORK, type = bss, optional = yes;
+    RUNTIME_ARGS: load = WORK, type = bss, optional = yes;
+    RAM_SNAPSHOT: load = WORK, type = bss, optional = yes;
+}

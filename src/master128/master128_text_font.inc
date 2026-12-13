@@ -1,5 +1,5 @@
-; The Master keeps all printable MOS character definitions in RAM. Install the
-; game's 8x8 rows there and retain the complete raw font at &7800 for the few
+; The selected profile keeps printable MOS definitions in RAM. Install the
+; game's 8x8 rows there and retain the complete raw font in its reserved slot for the few
 ; DAAD glyph IDs that are MOS control codes. Native text windows/cursor/DELETE
 ; therefore retain their normal 40x32 behavior.
 load_game_text_font:
@@ -34,7 +34,9 @@ load_game_text_font:
     sta graphics_offset_lo
     lda graphics_font_offset_hi
     sta graphics_offset_hi
-    lda #$78
+    lda #<TEXT_FONT_BASE
+    sta @store+1
+    lda #>TEXT_FONT_BASE
     sta @store+2
     ldx #0
 @copy:
@@ -46,10 +48,13 @@ load_game_text_font:
     bne @copy
     inc @store+2
     lda @store+2
-    cmp #$80
+    cmp #>(TEXT_FONT_BASE + $0800)
     bne @copy
     lda #128
     sta text_font_active
+.endif
+.if DAAD_BPLUS128
+    jsr bplus_init_text_font_zones
 .endif
     ; Host 128..143 hold DAAD 16..31. All other printable codes retain
     ; their ID. Host 255 is a scratch definition for DAAD 127 and 255.
@@ -77,6 +82,29 @@ load_game_text_font:
     sec
     rts
 .endif
+.if DAAD_BPLUS128
+; B+ MOS 2.00 maps all soft-character zones to &0C00 unless exploded.
+; Point zones &20-&7F and &A0-&FF directly at TEXT_FONT_BASE (&2400-&2BFF),
+; keeping &80-&9F in &0C00 so DAAD 16..31 accents do not overwrite raw &2800.
+bplus_init_text_font_zones:
+    lda #$7F
+    sta $0367
+    lda #>(TEXT_FONT_BASE + $0100)
+    sta $0368
+    lda #>(TEXT_FONT_BASE + $0200)
+    sta $0369
+    lda #>(TEXT_FONT_BASE + $0300)
+    sta $036A
+    lda #$0C
+    sta $036B
+    lda #>(TEXT_FONT_BASE + $0500)
+    sta $036C
+    lda #>(TEXT_FONT_BASE + $0600)
+    sta $036D
+    lda #>(TEXT_FONT_BASE + $0700)
+    sta $036E
+    rts
+.endif
 
 ; A = raw DAAD glyph ID (all 256 IDs accepted), X = MOS printable slot.
 ; No banked reads or parser scratch are used while outputting a character.
@@ -87,7 +115,9 @@ define_text_glyph:
     lsr a
     lsr a
     lsr a
-    ora #$78
+    and #7
+    clc
+    adc #>TEXT_FONT_BASE
     sta @row+2
     pla
     asl a
@@ -422,7 +452,11 @@ restore_game_text_font:
     jsr flush_text_word
     lda text_font_active
     beq @done
+.if DAAD_BPLUS128
+    lda #20
+.else
     lda #25
+.endif
     ldx #0
     ldy #0
     jsr OSBYTE ; Restore the MOS font on both normal and error exits.

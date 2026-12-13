@@ -99,19 +99,19 @@ run_graphics_fill:
 @record:
     jsr graphics_fill_span_address
     ldy #0
-    jsr graphics_fill_span_load
+    lda (graphics_fill_record),y
     sta graphics_fill_scan_left
     iny
-    jsr graphics_fill_span_load
+    lda (graphics_fill_record),y
     sta graphics_fill_scan_left + 1
     iny
-    jsr graphics_fill_span_load
+    lda (graphics_fill_record),y
     sta graphics_fill_scan_right
     iny
-    jsr graphics_fill_span_load
+    lda (graphics_fill_record),y
     sta graphics_fill_scan_right + 1
     iny
-    jsr graphics_fill_span_load
+    lda (graphics_fill_record),y
     sta graphics_fill_parent_y
     lda #0
     sta graphics_fill_direction
@@ -183,34 +183,26 @@ graphics_fill_read_candidate:
 
 ; A/X = 16-bit record index. Patch bounded RAM-resident access instructions.
 graphics_fill_span_address:
-    sta graphics_fill_record
+    sta graphics_plot_y_lo
+    stx graphics_plot_y_hi
     stx graphics_fill_record + 1
-    stx graphics_fill_span_load + 2
     asl a
-    rol graphics_fill_span_load + 2
+    rol graphics_fill_record + 1
     asl a
-    rol graphics_fill_span_load + 2
+    rol graphics_fill_record + 1
     clc
-    adc graphics_fill_record
-    sta graphics_fill_span_load + 1
-    lda graphics_fill_span_load + 2
-    adc graphics_fill_record + 1
-    sta graphics_fill_span_load + 2
+    adc graphics_plot_y_lo
+    sta graphics_fill_record
+    lda graphics_fill_record + 1
+    adc graphics_plot_y_hi
+    sta graphics_fill_record + 1
     clc
-    lda graphics_fill_span_load + 1
+    lda graphics_fill_record
     adc #<graphics_fill_spans
-    sta graphics_fill_span_load + 1
-    sta graphics_fill_span_store + 1
-    lda graphics_fill_span_load + 2
+    sta graphics_fill_record
+    lda graphics_fill_record + 1
     adc #>graphics_fill_spans
-    sta graphics_fill_span_load + 2
-    sta graphics_fill_span_store + 2
-    rts
-graphics_fill_span_load:
-    lda $FFFF, y
-    rts
-graphics_fill_span_store:
-    sta $FFFF, y
+    sta graphics_fill_record + 1
     rts
 
 discover_graphics_fill_span:
@@ -253,20 +245,20 @@ discover_graphics_fill_span:
     ldx graphics_fill_index + 1
     jsr graphics_fill_span_address
     ldy #4
-    jsr graphics_fill_span_load
+    lda (graphics_fill_record),y
     cmp graphics_fill_candidate_y
-    jne @advance
+    bne @advance
     ldy #0
-    jsr graphics_fill_span_load
+    lda (graphics_fill_record),y
     sta graphics_fill_left
     iny
-    jsr graphics_fill_span_load
+    lda (graphics_fill_record),y
     sta graphics_fill_left + 1
     iny
-    jsr graphics_fill_span_load
+    lda (graphics_fill_record),y
     sta graphics_fill_right
     iny
-    jsr graphics_fill_span_load
+    lda (graphics_fill_record),y
     sta graphics_fill_right + 1
     lda graphics_fill_candidate_x_hi
     cmp graphics_fill_left + 1
@@ -385,25 +377,25 @@ discover_graphics_fill_span:
 @append:
     lda graphics_fill_count + 1
     cmp #>GRAPHICS_FILL_CAPACITY
-    jcs @bad
+    bcs @bad
     lda graphics_fill_count
     ldx graphics_fill_count + 1
     jsr graphics_fill_span_address
     ldy #0
     lda graphics_fill_left
-    jsr graphics_fill_span_store
+    sta (graphics_fill_record),y
     iny
     lda graphics_fill_left + 1
-    jsr graphics_fill_span_store
+    sta (graphics_fill_record),y
     iny
     lda graphics_fill_right
-    jsr graphics_fill_span_store
+    sta (graphics_fill_record),y
     iny
     lda graphics_fill_right + 1
-    jsr graphics_fill_span_store
+    sta (graphics_fill_record),y
     iny
     lda graphics_fill_candidate_y
-    jsr graphics_fill_span_store
+    sta (graphics_fill_record),y
     inc graphics_fill_count
     bne :+
     inc graphics_fill_count + 1
@@ -432,25 +424,7 @@ discover_graphics_fill_span:
     clc
     rts
 @pattern:
-    lda graphics_fill_left
-    sta graphics_fill_pixel_x_lo
-    lda graphics_fill_left + 1
-    sta graphics_fill_pixel_x_hi
-    lda graphics_fill_candidate_y
-    sta graphics_fill_pixel_y
-@pixel:
-    jsr apply_graphics_fill_pattern
-    lda graphics_fill_pixel_x_hi
-    cmp graphics_fill_right + 1
-    bne @increment
-    lda graphics_fill_pixel_x_lo
-    cmp graphics_fill_right
-    beq @done
-@increment:
-    inc graphics_fill_pixel_x_lo
-    bne @pixel
-    inc graphics_fill_pixel_x_hi
-    jmp @pixel
+    jmp shade_paint_span
 @done:
     clc
     rts

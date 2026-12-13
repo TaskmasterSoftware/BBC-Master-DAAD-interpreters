@@ -71,25 +71,47 @@ bytes per page are reserved for headers. Testing that contiguous transfer path
 is a separate follow-up; this first probe deliberately leaves existing page
 allocations unchanged.
 
+## Bootable DFS base disks
+
+Run `make -C src/master128 base-disks` to generate the two blank 80-track
+single-sided templates in `generated-artifacts/master128-base-disks/`. This
+uses the local jsbeeb Master BASIC ROM tokenizer to create runnable loader files.
+They set DFS boot option 3 (EXEC) and contain `!BOOT` plus the matching
+tokenized BASIC `LOADER`. `!BOOT` clears the screen and uses `CHAIN "LOADER"`,
+so BASIC does not display the loader source before running it.
+
+SHIFT+BREAK executes `!BOOT`, which starts BASIC, sets `PAGE=&0E00`, and
+chains the tokenized `LOADER`. The V2+ image carries the V2+ loader;
+the V3 image carries the raster loader by default. The DAAD Ready packaging
+step can use the generated `loaders/v3text/LOADER` sidecar to replace V3
+`LOADER` when using the text-only interpreter.
+Both images are templates only: the packager adds `DAADRUN` and the selected
+game assets in the DFS root.
+
+The real-MOS boot check is `node tools/check_master128_base_disks.mjs`; it
+tests V2+, V3 text, and V3 raster boot paths against jsbeeb's Master MOS and DFS.
+
 ## Minimal asset loader
 
 `master128_asset_loader.bas` is the short, automatic game loader. The former
 388-line inspection tool is preserved unchanged as
 `master128_asset_diagnostics.bas`.
 
-### Normal testing: one game-name prompt
+### Normal loading: automatic scan or numbered choice
 
 1. Put the current runtime on the DFS disk as **`DAADRUN`**, the short loader
-   as **`LOADER`**, and each game's database/graphics pair alongside them.
+   as **`LOADER`**, and the game files in the DFS root directory on drive 0.
    Name the files with one shared stem followed by **`DB`** and **`GR`**:
    for example, `MARO1DB` and `MARO1GR`. The stem must be 1–5 characters so
    both files fit DFS's seven-character limit. A `.bas` listing must be
    entered/imported as a BBC BASIC program; renaming ASCII text does not
    tokenize it.
 2. Load/run `LOADER` (or `CHAIN "LOADER"`).
-3. Enter the shared game stem, such as `MARO1`. The loader opens `MARO1DB`
-   and `MARO1GR`; a graphics file is required even when it contains no
-   location pictures, because it supplies the game's font.
+3. The loader scans the root catalogue. One complete DB/GR pair starts
+   automatically; if several pairs exist, choose one from the alphabetized
+   numbered list. A DB without its non-empty GR companion is skipped.
+   V2+ still requires GR even when it contains no location pictures because
+   that file supplies the game's font.
 
 The loader checks both files, capacity and the presence/size of `DAADRUN`,
 transfers and read-back-verifies the assets, builds their combined extent map,
@@ -144,6 +166,10 @@ V2+ `.BDG` reader. Build English and Spanish images with
 `generated-artifacts/master128_interpreter_v3raster_<language>.bin` to the disk
 as `DAADRUN`, and tokenize `master128_v3_raster_loader.bas` as `LOADER`.
 Provide the game's `<stem>DB`, optional `<stem>GR`, and raw 2,048-byte `FONT`.
+An optional `<stem>FN` overrides the shared FONT for the selected game; the
+shared FONT remains required as a fallback, and an FN with the wrong size is
+an explicit loading error. The loader discovers games from DB files and asks
+for a number only when multiple stems are present.
 The loader appends the GR extent after the DDB in sideways RAM; the runtime
 checks the B3R1 header, directory, palettes, ranges, and every compressed row
 before Process 0. A missing GR pack is valid; unmatched PICTURE IDs make the
@@ -159,8 +185,8 @@ harness; physical-Master picture timing and screen appearance remain unverified.
 
 Both separate V3 build families support native XMES (opcode 120), using the
 Spectrum V3 byte-offset/text semantics. Their loaders automatically load an
-optional `<stem>XM` alongside the DDB, required standalone FONT and optional
-raster GR. DDB, GR and XM share the same available sideways-RAM budget; XMES
+optional `<stem>XM` alongside the DDB, required standalone FONT, optional
+per-game FN override and optional raster GR. DDB, GR and XM share the same available sideways-RAM budget; XMES
 printing does not access disk. V2+ is unchanged. See
 [XMessage encoding, tools and tests](../../docs/daad-v3-xmessages.md).
 
@@ -821,7 +847,7 @@ and bank boundary; the MYADVENT opening uses about 159 OSWORD reads in the
 emulator.
 
 The linker map reports code, static tables, and runtime workspace separately.
-The build fails if code and tables exceed 16 KiB or resident allocations exceed
+The build fails if code and tables exceed 16.5 KiB or resident allocations exceed
 21,504 bytes, preserving the 4 KiB growth reserve. The emulator tests cover the
 real MYADVENT opening, the nested-process limit, and explicit unsupported-data
 paths. The `skeleton` target remains as a compatibility alias for this runtime.
